@@ -4,7 +4,7 @@ import { colorOps } from "./ops/color.js";
 import { geometryOps } from "./ops/geometry.js";
 import { renderCompPreview } from "./ops/blend.js";
 import { renderDrawNodePreview } from "./ops/procedural.js";
-import { ops as runtimeOps } from "./ops/implementation.js";
+import { roto } from "./ops/roto.js";
 import { lensOps } from "./ops/lens.js";
 import { maskOps } from "./ops/masks.js";
 import { proceduralOps } from "./ops/procedural.js";
@@ -19,9 +19,7 @@ export { proceduralOps } from "./ops/procedural.js";
 export { videoOps } from "./ops/video.js";
 export { renderCompPreview, renderDrawNodePreview };
 
-// Preserve every historical operation while making category ownership explicit.
 export const ops = {
-  ...runtimeOps,
   ...colorOps,
   ...geometryOps,
   ...blendOps,
@@ -29,4 +27,5 @@ export const ops = {
   ...proceduralOps,
   ...lensOps,
   ...videoOps,
+  roto,
 };

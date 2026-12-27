@@ -174,8 +174,8 @@ function serializeCompLayers(layers) {
 }
 function getCompLayerOutputCorners(outputWidth, outputHeight, sourceWidth, sourceHeight, layer) {
   if (hasCompLayerCornerPin(layer)) {
-    const maxX = Math.max(1, outputWidth - 1);
-    const maxY = Math.max(1, outputHeight - 1);
+    const maxX = Math.max(1, outputWidth);
+    const maxY = Math.max(1, outputHeight);
     return {
       tl: { x: Number(layer.tlX) * maxX, y: Number(layer.tlY) * maxY },
       tr: { x: Number(layer.trX) * maxX, y: Number(layer.trY) * maxY },

@@ -1,6 +1,10 @@
 import { isImageOpsClass } from "../shared/classes.js";
-import { ensureBitmap, ensureImageElement, ensureVideoFrameCanvas, fitWithinMaxSize, makeViewUrl, renderImageSourceToCanvas } from "../source.js";
-import { detectSource, getInputOriginSlot, getUpstreamNode } from "./graph.js";
+import { findTimeline, isTimelineNode, timelineClock } from "../shared/timeline-clock.js";
+import { ensureBitmap, ensureImageElement, ensureVideoFrameCanvas, fitWithinMaxSize, hasProxyScale, makeViewUrl, proxyScale, renderImageSourceToCanvas, renderVideoFrame, setProxyScale } from "../source.js";
+import { runVersion } from "../shared/run-pictures.js";
+import { getUpstreamVideoTiming } from "./video.js";
+import { detectSource, detectSourceUpstream, getInputLink, getInputOriginSlot, getUpstreamNode } from "./graph.js";
+import { mediaInputIndex } from "../shared/video-edit.js";
 function buildRenderer({ api, registry, canvasSize }) {
   const MAX_RECURSION = 64;
   function hashString(value) {
@@ -11,15 +15,15 @@ function buildRenderer({ api, registry, canvasSize }) {
     }
     return (hash >>> 0).toString(16);
   }
-  function getNativePreviewElement(node) {
+  function getNativePreviewElement(node, frame) {
     const imgs = node?.imgs;
     if (!Array.isArray(imgs) || imgs.length === 0) return null;
-    const index = typeof node.imageIndex === "number" ? node.imageIndex : imgs.length - 1;
+    const index = frame ?? (typeof node.imageIndex === "number" ? node.imageIndex : imgs.length - 1);
     return imgs[Math.max(0, Math.min(imgs.length - 1, index))] ?? imgs[imgs.length - 1] ?? null;
   }
-  async function renderFromNativePreview(node) {
+  async function renderFromNativePreview(node, previewSize, frame) {
     if (isImageOpsClass(node?.comfyClass)) return null;
-    const media = getNativePreviewElement(node);
+    const media = getNativePreviewElement(node, frame);
     if (!media) return null;
     if (media instanceof HTMLVideoElement) {
       if (media.readyState < 2) {
@@ -29,7 +33,7 @@ function buildRenderer({ api, registry, canvasSize }) {
         }
         if (media.readyState < 2) return null;
       }
-      const dims = fitWithinMaxSize(media.videoWidth || 1, media.videoHeight || 1, canvasSize);
+      const dims = fitWithinMaxSize(media.videoWidth || 1, media.videoHeight || 1, previewSize);
       return renderImageSourceToCanvas(node, media, dims.width, dims.height, "nativeCanvas");
     }
     if (media instanceof HTMLImageElement) {
@@ -40,11 +44,11 @@ function buildRenderer({ api, registry, canvasSize }) {
         }
         if (!media.complete) return null;
       }
-      const dims = fitWithinMaxSize(media.naturalWidth || media.width || 1, media.naturalHeight || media.height || 1, canvasSize);
+      const dims = fitWithinMaxSize(media.naturalWidth || media.width || 1, media.naturalHeight || media.height || 1, previewSize);
       return renderImageSourceToCanvas(node, media, dims.width, dims.height, "nativeCanvas");
     }
     if (media instanceof HTMLCanvasElement) {
-      const dims = fitWithinMaxSize(media.width || 1, media.height || 1, canvasSize);
+      const dims = fitWithinMaxSize(media.width || 1, media.height || 1, previewSize);
       return renderImageSourceToCanvas(node, media, dims.width, dims.height, "nativeCanvas");
     }
     return null;
@@ -68,24 +72,39 @@ function buildRenderer({ api, registry, canvasSize }) {
       if (oldest !== void 0) cache.delete(oldest);
     }
   }
-  async function render(node, tick = 0, outputSlot = null, canvasSizeOverride) {
+  async function render(node, tick = 0, outputSlot = null, canvasSizeOverride, still = false) {
+    const timeline = findTimeline(node);
     const ctx = { api, canvasSize: canvasSizeOverride ?? canvasSize, tick, cache: /* @__PURE__ */ new Map(), visited: /* @__PURE__ */ new Set() };
+    if (timeline) ctx.transport = { owner: timeline.id, playing: !still && timelineClock(timeline).playing };
+    else if (still) ctx.source = { frame: tick, fps: getUpstreamVideoTiming(node, mediaInputIndex(node)).fps || 24, rate: 0, key: `still/${node.id}` };
     const canvas = await renderNode(node, ctx, outputSlot);
     const adapter = registry.pick(node);
     const unsupported = isImageOpsClass(node?.comfyClass) && (!adapter || adapter.previewSupport?.(node) === "unsupported");
     return { canvas, unsupported };
+  }
+  function isLive(node, depth = 0) {
+    if (!node || depth > MAX_RECURSION) return false;
+    if (detectSource(node) || !isImageOpsClass(node.comfyClass) && node.imgs?.length) return true;
+    const adapter = registry.pick(node);
+    if (!adapter) return node.type === "Reroute" && isLive(getUpstreamNode(node, 0), depth + 1);
+    if (adapter.previewSupport?.(node) === "unsupported") return false;
+    const count = typeof adapter.inputs === "function" ? adapter.inputs(node) : adapter.inputs ?? 1;
+    const indexes = typeof adapter.inputIndexes === "function" ? adapter.inputIndexes(node) : adapter.inputIndexes ?? [];
+    return (indexes.length > 0 ? indexes : [...Array(count).keys()]).every((index) => !getInputLink(node, index) || isLive(getUpstreamNode(node, index), depth + 1));
   }
   async function renderNode(node, ctx, outputSlot) {
     if (!node) return null;
     if (ctx.visited.has(node.id)) return null;
     if (ctx.visited.size > MAX_RECURSION) return null;
     ctx.visited.add(node.id);
-    const sig = signature(node, ctx.tick, outputSlot);
+    const sig = `${ctx.canvasSize}|${runVersion()}|${signature(node, ctx.tick, outputSlot)}`;
+    const upstreamSource = ctx.tick === 0 ? detectSourceUpstream(node) : null;
+    const cacheStatic = !ctx.source && !isTimelineNode(node) && ctx.tick === 0 && upstreamSource?.kind !== "video" && !upstreamSource?.animated;
     if (ctx.cache.has(sig)) {
       ctx.visited.delete(node.id);
       return ctx.cache.get(sig);
     }
-    if (ctx.tick === 0) {
+    if (cacheStatic) {
       const persistent = getPersistentStaticCache(node);
       const cached = persistent.get(sig);
       if (cached) {
@@ -119,14 +138,14 @@ function buildRenderer({ api, registry, canvasSize }) {
         const dims = fitWithinMaxSize(bmp.width || 1, bmp.height || 1, ctx.canvasSize);
         c = renderImageSourceToCanvas(node, bmp, dims.width, dims.height, "imageCanvas");
       } else {
-        c = await ensureVideoFrameCanvas(node, url, ctx.canvasSize, ctx.tick);
+        c = ctx.source ? await renderVideoFrame(node, url, ctx.canvasSize, ctx.source) : await ensureVideoFrameCanvas(node, url, ctx.canvasSize, ctx.tick);
       }
       if (!c) {
         ctx.visited.delete(node.id);
         return null;
       }
       ctx.cache.set(sig, c);
-      if (ctx.tick === 0) {
+      if (cacheStatic) {
         const persistent = getPersistentStaticCache(node);
         persistent.clear();
         persistent.set(sig, c);
@@ -135,10 +154,10 @@ function buildRenderer({ api, registry, canvasSize }) {
       ctx.visited.delete(node.id);
       return c;
     }
-    const nativePreview = await renderFromNativePreview(node);
+    const nativePreview = await renderFromNativePreview(node, ctx.canvasSize, ctx.source?.frame);
     if (nativePreview) {
       ctx.cache.set(sig, nativePreview);
-      if (ctx.tick === 0) {
+      if (cacheStatic) {
         const persistent = getPersistentStaticCache(node);
         persistent.clear();
         persistent.set(sig, nativePreview);
@@ -156,18 +175,18 @@ function buildRenderer({ api, registry, canvasSize }) {
       ctx.visited.delete(node.id);
       return primary2;
     }
-    const renderInputAt = async (inputInfo, tickOverride) => {
-      if (!inputInfo.upstreamNode) return inputInfo.canvas ?? null;
-      const localCtx = {
-        api,
-        canvasSize: ctx.canvasSize,
-        tick: tickOverride,
+    const renderInputAt = async (inputIndex, source) => {
+      const key = ctx.source?.key ?? `${ctx.transport?.owner}/${node.id}`;
+      return await renderNode(getUpstreamNode(node, inputIndex), {
+        ...ctx,
+        tick: source.frame,
         cache: /* @__PURE__ */ new Map(),
-        visited: /* @__PURE__ */ new Set([node.id])
-      };
-      return await renderNode(inputInfo.upstreamNode, localCtx, inputInfo.originSlot ?? null);
+        visited: /* @__PURE__ */ new Set([node.id]),
+        source: { ...source, key: source.lane == null ? key : `${key}:${source.lane}`, rate: source.rate * (ctx.source?.rate ?? Number(ctx.transport?.playing)) }
+      }, getInputOriginSlot(node, inputIndex));
     };
-    if (resolvedIndexes.length === 0) {
+    const rendersInputs = adapter.rendersInputs?.(node) ?? false;
+    if (resolvedIndexes.length === 0 || rendersInputs) {
       const out2 = document.createElement("canvas");
       out2.width = 1;
       out2.height = 1;
@@ -178,14 +197,18 @@ function buildRenderer({ api, registry, canvasSize }) {
       }
       let adapted2 = out2;
       try {
-        adapted2 = await adapter.apply({ node, ctx: octx2, canvasSize: ctx.canvasSize, inputs: [], tick: ctx.tick, renderInputAt });
+        adapted2 = await adapter.apply({ node, ctx: octx2, canvasSize: ctx.canvasSize, inputs: [], outputSlot, tick: ctx.tick, renderInputAt });
       } catch (err) {
         console.warn(`[ImageOps] adapter '${adapter?.name ?? node.comfyClass}' threw \u2014 falling back to placeholder.`, err);
         adapted2 = out2;
       }
       const result2 = adapted2 instanceof HTMLCanvasElement ? adapted2 : out2;
+      if (rendersInputs) {
+        ctx.visited.delete(node.id);
+        return adapted2 ? result2 : null;
+      }
       ctx.cache.set(sig, result2);
-      if (ctx.tick === 0) {
+      if (cacheStatic) {
         const persistent = getPersistentStaticCache(node);
         persistent.clear();
         persistent.set(sig, result2);
@@ -195,8 +218,8 @@ function buildRenderer({ api, registry, canvasSize }) {
       return result2;
     }
     const primaryInputIndex = resolvedIndexes[0] ?? 0;
-    const primary = await renderNode(getUpstreamNode(node, primaryInputIndex), ctx, getInputOriginSlot(node, primaryInputIndex));
-    if (resolvedIndexes.length > 1) {
+    const primary = await renderNode(getUpstreamNode(node, primaryInputIndex), ctx, getInputOriginSlot(node, primaryInputIndex)) ?? (adapter.acceptsMissing?.(node) ? makePlaceholderCanvas() : null);
+    if (resolvedIndexes.length > 1 && !ctx.source) {
       const primaryUp = getUpstreamNode(node, primaryInputIndex);
       const primaryVid = primaryUp?.__imageops_media?.videoEl;
       if (primaryVid && primaryVid.readyState >= 2 && Number.isFinite(primaryVid.currentTime)) {
@@ -266,14 +289,15 @@ function buildRenderer({ api, registry, canvasSize }) {
     octx.drawImage(inputs[0], 0, 0);
     let adapted = out;
     try {
-      adapted = await adapter.apply({ node, ctx: octx, canvasSize: ctx.canvasSize, inputs, inputInfos, outputSlot, tick: ctx.tick, renderInputAt });
+      adapted = await adapter.apply({ node, ctx: octx, canvasSize: ctx.canvasSize, inputs, inputInfos, outputSlot, tick: ctx.tick, isLive: (inputIndex) => isLive(getUpstreamNode(node, inputIndex)) });
     } catch (err) {
       console.warn(`[ImageOps] adapter '${adapter?.name ?? node.comfyClass}' threw \u2014 passthrough first input.`, err);
       adapted = inputs[0] ?? out;
     }
     const result = adapted instanceof HTMLCanvasElement ? adapted : out;
+    if (!hasProxyScale(result)) setProxyScale(result, proxyScale(primary));
     ctx.cache.set(sig, result);
-    if (ctx.tick === 0) {
+    if (cacheStatic) {
       const persistent = getPersistentStaticCache(node);
       persistent.clear();
       persistent.set(sig, result);
@@ -303,6 +327,7 @@ function buildRenderer({ api, registry, canvasSize }) {
     for (const w of node.widgets ?? []) {
       const v = w?.value;
       if (v == null) continue;
+      if (w.name === "video_edit" && typeof v === "object") parts.push(`video_edit:${JSON.stringify(v)}`);
       if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
         if (typeof v === "string" && v.length > 120) {
           parts.push(`${w.name}:str:${v.length}:${hashString(v)}`);
@@ -313,7 +338,7 @@ function buildRenderer({ api, registry, canvasSize }) {
     }
     return parts.join("|");
   }
-  return { render };
+  return { render, isLive };
 }
 function getImageData(ctx, W, H) {
   return ctx.getImageData(0, 0, W, H);
@@ -341,11 +366,9 @@ function applyEffectToCanvas(source, effect) {
   const result = effect(octx, output.width, output.height);
   return result instanceof HTMLCanvasElement ? result : output;
 }
-const canvasFieldCache = /* @__PURE__ */ new WeakMap();
 export {
   applyEffectToCanvas,
   buildRenderer,
-  canvasFieldCache,
   getCanvasDimensions,
   getImageData,
   makeCanvas,

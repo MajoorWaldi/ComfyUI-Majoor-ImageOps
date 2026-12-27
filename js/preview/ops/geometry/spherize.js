@@ -1,149 +1,109 @@
-import { boolAny, numAny, strAny, w } from "../../graph.js";
-import { applyEffectToCanvas, makeCanvas } from "../../renderer.js";
-import { setWidgetValue } from "../../shared/widgets.js";
-function applySpherize(ctx, width, height, mode, strength, invert) {
-  const src = ctx.getImageData(0, 0, width, height);
-  const dst = ctx.createImageData(width, height);
-  const sd = src.data;
-  const dd = dst.data;
-  const s = Math.max(0, strength);
-  const m = String(mode || "spherize").toLowerCase();
-  for (let py = 0; py < height; py++) {
-    for (let px = 0; px < width; px++) {
-      const nx = px / (width - 1) * 2 - 1;
-      const ny = py / (height - 1) * 2 - 1;
-      const dstIdx = (py * width + px) * 4;
-      const isDiskMode = m !== "latlong" && m !== "unlatlong";
-      if (isDiskMode && nx * nx + ny * ny > 1) {
-        dd[dstIdx] = 0;
-        dd[dstIdx + 1] = 0;
-        dd[dstIdx + 2] = 0;
-        dd[dstIdx + 3] = 0;
-        continue;
-      }
-      let srcNx;
-      let srcNy;
-      if (!invert) {
-        [srcNx, srcNy] = _spherizeMapFwd(nx, ny, m, s);
-      } else {
-        [srcNx, srcNy] = _spherizeMapInv(nx, ny, m, s);
-      }
-      const sx = (srcNx + 1) * 0.5 * (width - 1);
-      const sy = (srcNy + 1) * 0.5 * (height - 1);
-      const x0 = Math.floor(sx);
-      const y0 = Math.floor(sy);
-      const x1 = x0 + 1;
-      const y1 = y0 + 1;
-      const fx = sx - x0;
-      const fy = sy - y0;
-      const cx0 = Math.max(0, Math.min(width - 1, x0));
-      const cx1 = Math.max(0, Math.min(width - 1, x1));
-      const cy0 = Math.max(0, Math.min(height - 1, y0));
-      const cy1 = Math.max(0, Math.min(height - 1, y1));
-      for (let c = 0; c < 4; c++) {
-        const v00 = sd[(cy0 * width + cx0) * 4 + c];
-        const v10 = sd[(cy0 * width + cx1) * 4 + c];
-        const v01 = sd[(cy1 * width + cx0) * 4 + c];
-        const v11 = sd[(cy1 * width + cx1) * 4 + c];
-        dd[dstIdx + c] = Math.round(
-          v00 * (1 - fx) * (1 - fy) + v10 * fx * (1 - fy) + v01 * (1 - fx) * fy + v11 * fx * fy
-        );
-      }
+import { boolAny, numAny, strAny } from "../../graph.js";
+import { rasterOf, readRaster, sampleRaster, writeRaster } from "../../shared/raster.js";
+import { proxyScale } from "../../source.js";
+import { fitCanvas } from "./canvas-basics.js";
+const INVERSE_MODES = { fisheye: "defisheye", defisheye: "fisheye", latlong: "unlatlong", unlatlong: "latlong" };
+const EPS = 1e-6;
+function lensProjection(aspect, params) {
+  const { strength = 1, invert = false, k1 = 0, k2 = 0 } = params;
+  let mode = params.mode ?? "spherize";
+  if (invert) mode = INVERSE_MODES[mode] ?? mode;
+  if (mode === "latlong" || mode === "unlatlong") {
+    const halfFov = Math.tan(Math.max(1, Math.min(170, strength * 90)) * Math.PI / 360);
+    const yaw = (params.yaw ?? 0) * Math.PI / 180;
+    const pitch = (params.pitch ?? 0) * Math.PI / 180;
+    const cos = Math.cos(pitch);
+    const sin = Math.sin(pitch);
+    if (mode === "latlong") {
+      return (x, y) => {
+        const dx = x * halfFov;
+        const dy = y * halfFov / aspect * cos - sin;
+        const dz = y * halfFov / aspect * sin + cos;
+        const turn = 2 * Math.PI;
+        const longitude = ((Math.atan2(dx, dz) + yaw + Math.PI) % turn + turn) % turn - Math.PI;
+        return [longitude / Math.PI, Math.atan2(dy, Math.hypot(dx, dz)) / (Math.PI / 2)];
+      };
+    }
+    return (x, y) => {
+      const longitude = x * Math.PI - yaw;
+      const latitude = y * Math.PI / 2;
+      const dy = Math.sin(latitude);
+      const dz = Math.cos(latitude) * Math.cos(longitude);
+      const depth = dz * cos - dy * sin;
+      if (depth <= EPS) return null;
+      const sx = Math.cos(latitude) * Math.sin(longitude) / depth / halfFov;
+      const sy = (dy * cos + dz * sin) / depth / halfFov * aspect;
+      return Math.abs(sx) <= 1 && Math.abs(sy) <= 1 ? [sx, sy] : null;
+    };
+  }
+  const unit = mode === "spherize" ? Math.min(aspect, 1) : Math.hypot(aspect, 1);
+  const halfAngle = Math.min(strength * Math.PI / 4, 85 * Math.PI / 180);
+  const sourceRadius = (r) => {
+    if (mode === "spherize") {
+      if (r >= 1) return r;
+      const curve = invert ? Math.sin(r * Math.PI / 2) : Math.asin(r) / (Math.PI / 2);
+      return r + (curve - r) * strength;
+    }
+    if (mode === "lens") {
+      if (!invert) return r * (1 + k1 * r ** 2 + k2 * r ** 4);
+      let source = r;
+      for (let i = 0; i < 8; i++) source = r / Math.max(0.1, 1 + k1 * source ** 2 + k2 * source ** 4);
+      return source;
+    }
+    if (halfAngle < 1e-4) return r;
+    return mode === "fisheye" ? Math.tan(Math.min(1.5, r * halfAngle)) / Math.tan(halfAngle) : Math.atan(r * Math.tan(halfAngle)) / halfAngle;
+  };
+  return (x, y) => {
+    const r = Math.hypot(x * aspect, y) / unit;
+    const scale = r > EPS ? sourceRadius(r) / r : 1;
+    return [x * scale, y * scale];
+  };
+}
+function applySpherize(source, params, width = source.width, height = source.height) {
+  const input = readRaster(source);
+  const out = rasterOf(width, height);
+  const project = lensProjection(width / height, params);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const position = project((x + 0.5) * 2 / width - 1, (y + 0.5) * 2 / height - 1);
+      if (!position) continue;
+      sampleRaster(
+        input,
+        (position[0] + 1) * input.width / 2,
+        (position[1] + 1) * input.height / 2,
+        params.filter ?? "bilinear",
+        params.edge_mode ?? "zeros",
+        out.data,
+        (y * width + x) * 4
+      );
     }
   }
-  ctx.putImageData(dst, 0, 0);
-}
-function _spherizeMapFwd(nx, ny, mode, s) {
-  const r = Math.sqrt(nx * nx + ny * ny);
-  if (r < 1e-7) return [0, 0];
-  if (mode === "spherize") {
-    const t = r * Math.PI * 0.5;
-    const scale = Math.sin(t) / r * s + (1 - s);
-    return [nx * scale, ny * scale];
-  }
-  if (mode === "fisheye") {
-    if (Math.abs(s) <= 1e-6) return [nx, ny];
-    const angle = r * Math.PI * 0.5 * s;
-    const rSrc = Math.sin(angle);
-    return [nx / r * rSrc, ny / r * rSrc];
-  }
-  if (mode === "defisheye") {
-    if (Math.abs(s) <= 1e-6) return [nx, ny];
-    const angle = r * Math.PI * 0.5 * s;
-    const rDst = Math.tan(Math.min(angle, 1.5)) / (Math.PI * 0.5 * s + 1e-8);
-    const scale = rDst / (r + 1e-8);
-    return [nx * scale, ny * scale];
-  }
-  if (mode === "latlong") {
-    const fovTan = Math.max(s * 2, 1e-6);
-    const atanFov = Math.atan(fovTan);
-    const lon = Math.atan(nx * fovTan);
-    const lat = Math.atan(ny * fovTan);
-    return [lon / atanFov, lat / atanFov];
-  }
-  if (mode === "unlatlong") {
-    const fovTan = Math.max(s * 2, 1e-6);
-    const atanFov = Math.atan(fovTan);
-    const clamp = atanFov * 0.9999;
-    const srcX = Math.tan(Math.max(-clamp, Math.min(clamp, nx * atanFov))) / fovTan;
-    const srcY = Math.tan(Math.max(-clamp, Math.min(clamp, ny * atanFov))) / fovTan;
-    return [srcX, srcY];
-  }
-  return [nx, ny];
-}
-function _spherizeMapInv(nx, ny, mode, s) {
-  const r = Math.sqrt(nx * nx + ny * ny);
-  if (r < 1e-7) return [0, 0];
-  if (mode === "spherize") {
-    const rClamped = Math.min(r, 1);
-    const scale = Math.asin(rClamped) / (Math.PI * 0.5 * r + 1e-8) * s + (1 - s);
-    return [nx * scale, ny * scale];
-  }
-  if (mode === "fisheye") {
-    return _spherizeMapFwd(nx, ny, "defisheye", s);
-  }
-  if (mode === "defisheye") {
-    return _spherizeMapFwd(nx, ny, "fisheye", s);
-  }
-  if (mode === "latlong") {
-    return _spherizeMapFwd(nx, ny, "unlatlong", s);
-  }
-  if (mode === "unlatlong") {
-    return _spherizeMapFwd(nx, ny, "latlong", s);
-  }
-  return [nx, ny];
+  return writeRaster(out);
 }
 function spherize(ctx, W, node, inputs = [], frameIndex = 0) {
   let source = inputs[0] ?? ctx.canvas;
-  const sizeMode = strAny(node, ["size_mode"], "from_input", frameIndex).toLowerCase().trim();
-  if (sizeMode === "custom") {
-    const tw = Math.max(64, Math.round(numAny(node, ["width"], 512, frameIndex)));
-    const th = Math.max(64, Math.round(numAny(node, ["height"], 512, frameIndex)));
-    if (tw !== source.width || th !== source.height) {
-      const resized = makeCanvas(tw, th);
-      resized.getContext("2d", { willReadFrequently: true }).drawImage(source, 0, 0, tw, th);
-      source = resized;
-    }
-  } else {
-    const ww = w(node, "width");
-    const hw = w(node, "height");
-    setWidgetValue(ww, Math.max(64, source.width));
-    setWidgetValue(hw, Math.max(64, source.height));
+  const mode = strAny(node, ["mode"], "spherize", frameIndex);
+  let { width, height } = source;
+  if (strAny(node, ["size_mode"], "from_input", frameIndex) === "custom") {
+    const pixels = proxyScale(source);
+    width = Math.max(1, Math.round(numAny(node, ["width"], 512, frameIndex) * pixels));
+    height = Math.max(1, Math.round(numAny(node, ["height"], 512, frameIndex) * pixels));
+    if (mode !== "latlong" && mode !== "unlatlong") source = fitCanvas(source, width, height);
   }
-  return applyEffectToCanvas(source, (effectCtx, width, height) => {
-    applySpherize(
-      effectCtx,
-      width,
-      height,
-      strAny(node, ["mode"], "spherize", frameIndex),
-      numAny(node, ["strength"], 1, frameIndex),
-      boolAny(node, ["invert"], false, frameIndex)
-    );
-  });
+  return applySpherize(source, {
+    mode,
+    strength: numAny(node, ["strength"], 1, frameIndex),
+    invert: boolAny(node, ["invert"], false, frameIndex),
+    filter: strAny(node, ["filter"], "bilinear", frameIndex),
+    edge_mode: strAny(node, ["edge_mode"], "border", frameIndex),
+    k1: numAny(node, ["k1"], 0, frameIndex),
+    k2: numAny(node, ["k2"], 0, frameIndex),
+    yaw: numAny(node, ["yaw"], 0, frameIndex),
+    pitch: numAny(node, ["pitch"], 0, frameIndex)
+  }, width, height);
 }
 export {
-  _spherizeMapFwd,
-  _spherizeMapInv,
   applySpherize,
+  lensProjection,
   spherize
 };

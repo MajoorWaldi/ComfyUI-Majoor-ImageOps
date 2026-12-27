@@ -1,8 +1,5 @@
 import type { ComfyNode, ComfyWidget } from "../../types.js";
-import { isNode as isAppendNode } from "../nodes/append.js";
-import { isNode as isFrameRangeNode } from "../nodes/frame-range.js";
 import { markCanvasDirty } from "./canvas.js";
-import { isImageOpsNativeUiClass } from "./classes.js";
 
 function syncWidgetElement(widget: ComfyWidget | null, value: string | number | boolean): void {
   const element = widget?.element as (HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | null | undefined);
@@ -58,73 +55,6 @@ export function widgetBoolean(node: ComfyNode, name: string, fallback: boolean =
   return fallback;
 }
 
-export function hideWidgetForGood(node: ComfyNode, widget: ComfyWidget | null, suffix: string = ""): void {
-  if (!widget) return;
-  widget.origType = widget.origType ?? widget.type;
-  widget.origComputeSize = widget.origComputeSize ?? widget.computeSize;
-  (widget as any).origSerializeValue ??= (widget as any).serializeValue;
-  (widget as any).origHidden ??= (widget as any).hidden;
-  (widget as any).hidden = true;
-  (widget as any).visible = false;
-  (widget as any).last_y = -4096;
-  (widget as any).draw = () => {};
-  (widget as any).serialize = true;
-  (widget as any).serializeValue = function () {
-    const original = (widget as any).origSerializeValue;
-    if (typeof original === "function") {
-      try {
-        return original.call(widget);
-      } catch {}
-    }
-    return widget.value;
-  };
-  try {
-    (widget as any).options = {
-      ...((widget as any).options ?? {}),
-      hidden: true,
-      canvasOnly: true,
-      serialize: true,
-    };
-  } catch {}
-  widget.computeSize = () => [0, -4];
-
-  // Keep the original widget type and any widget-backed input slots intact so
-  // ComfyUI can still expose/restore external driving for hidden numeric/text widgets.
-  const element = widget.element as HTMLElement | null | undefined;
-  if (element) {
-    element.hidden = true;
-    element.style.display = "none";
-  }
-
-  if (widget.linkedWidgets) {
-    for (const linked of widget.linkedWidgets) {
-      hideWidgetForGood(node, linked, `:${widget.name}${suffix}`);
-    }
-  }
-}
-
-export function hideWidgetsByName(node: ComfyNode, name: string): void {
-  if (!node?.widgets) return;
-  for (const widget of node.widgets) {
-    if (widget?.name && widget.name.toLowerCase() === name.toLowerCase()) {
-      hideWidgetForGood(node, widget);
-    }
-  }
-}
-
-export function deduplicateColorWidgets(node: ComfyNode): void {
-  if (!node?.widgets) return;
-  const seen = new Set<string>();
-  for (const widget of node.widgets) {
-    if (!widget?.name) continue;
-    if (seen.has(widget.name)) {
-      hideWidgetForGood(node, widget);
-    } else {
-      seen.add(widget.name);
-    }
-  }
-}
-
 export function setWidgetValue(widget: ComfyWidget | null, value: number, options: WidgetSetOptions = {}): void {
   if (!widget) return;
   const notify = options.notify !== false;
@@ -151,12 +81,6 @@ export function setWidgetStringValue(widget: ComfyWidget | null, value: string, 
   }
 }
 
-export function setWidgetStringValuesByName(node: ComfyNode, name: string, value: string, options: WidgetSetOptions = {}): void {
-  for (const widget of node.widgets ?? []) {
-    if (widget?.name === name) setWidgetStringValue(widget, value, options);
-  }
-}
-
 export function setWidgetBooleanValue(widget: ComfyWidget | null, value: boolean, options: WidgetSetOptions = {}): void {
   if (!widget) return;
   const notify = options.notify !== false;
@@ -173,65 +97,72 @@ export function setWidgetBooleanValue(widget: ComfyWidget | null, value: boolean
   }
 }
 
-export function setWidgetMixedValue(widget: ComfyWidget | null, value: string | number | boolean, options: WidgetSetOptions = {}): void {
-  if (!widget) return;
-  const notify = options.notify !== false;
-  const dirty = options.dirty !== false;
-  const changed = typeof value === "number"
-    ? Number(widget.value) !== Number(value)
-    : typeof value === "boolean"
-      ? (typeof widget.value === "boolean" ? widget.value : String(widget.value ?? "false").toLowerCase() === "true") !== value
-      : String(widget.value ?? "") !== String(value);
-  widget.value = value;
-  syncWidgetElement(widget, value);
-  if (changed) {
-    if (notify) notifyWidgetChanged(widget, value);
-    if (dirty) markCanvasDirty();
+/** Hide a widget for now. Its value is kept and still sent to the backend. */
+export function setWidgetVisible(widget: ComfyWidget | null, visible: boolean): void {
+  if (!widget || (Boolean(widget.hidden) === !visible && Boolean(widget.options?.hidden) === !visible)) return;
+  // The classic canvas reads widget.hidden, older Nodes 2.0 read options.hidden.
+  widget.options = { ...widget.options, hidden: !visible };
+  widget.hidden = !visible;
+  if (widget.element) widget.element.hidden = !visible;
+  markCanvasDirty();
+}
+
+/** Show the widgets marked true and hide the others. A widget driven by a link stays visible with its socket. */
+export function showWidgets(node: ComfyNode, visibility: Record<string, boolean>): void {
+  const before = node.widgets?.filter((widget) => !widget.hidden).length;
+  for (const [name, visible] of Object.entries(visibility)) {
+    const linked = node.inputs?.some((input) => input.widget?.name === name && input.link != null);
+    setWidgetVisible(findWidget(node, name), visible || Boolean(linked));
   }
+  if (node.widgets?.filter((widget) => !widget.hidden).length !== before) fitNodeHeight(node);
 }
 
-export function getWidgetInputSpec(node: ComfyNode, name: string): { typeSpec: unknown; options: Record<string, unknown> | null } | null {
-  const nodeData = (node as any)?.constructor?.nodeData;
-  const entry = nodeData?.input?.required?.[name] ?? nodeData?.input?.optional?.[name];
-  if (!Array.isArray(entry) || entry.length === 0) return null;
-  const options = entry[1];
-  return {
-    typeSpec: entry[0],
-    options: options && typeof options === "object" ? options as Record<string, unknown> : null,
-  };
+/** Close the gap left by hidden widgets. A text box keeps the height it was given. */
+export function fitNodeHeight(node: ComfyNode): void {
+  if (!node.computeSize || !node.setSize || !node.size) return;
+  const height = node.computeSize()[1];
+  const hasTextBox = node.widgets?.some((widget) => widget.type === "customtext");
+  node.setSize([node.size[0], hasTextBox ? Math.max(node.size[1], height) : height]);
 }
 
-function isWidgetHidden(widget: ComfyWidget | null): boolean {
-  if (!widget) return true;
-  if ((widget as any).hidden === true) return true;
-  return Boolean((widget as any).options?.hidden);
+type ControlSpec = {
+  type: "button" | "combo" | "number" | "slider" | "toggle";
+  name: string;
+  label?: string;
+  value?: string | number | boolean;
+  options?: Record<string, unknown>;
+  /** Widget to sit above. Without it, the control goes last. */
+  before?: string;
+};
+
+/** Add a native widget that drives the live preview only: it is not an input, and is not saved. */
+export function addControl(node: ComfyNode, spec: ControlSpec, onChange: (value: any) => void): ComfyWidget | null {
+  const existing = findWidget(node, spec.name);
+  if (existing || !node.addWidget || !node.widgets) return existing;
+  const widget = node.addWidget(spec.type, spec.name, spec.value ?? "", onChange, { ...spec.options, serialize: false });
+  widget.serialize = false;
+  widget.label = spec.label ?? spec.name;
+  const target = spec.before ? node.widgets.findIndex((other) => other.name === spec.before) : -1;
+  if (target >= 0) {
+    node.widgets.splice(node.widgets.indexOf(widget), 1);
+    node.widgets.splice(target, 0, widget);
+  }
+  return widget;
 }
 
-// Local check — avoids circular import (comp.ts imports from widgets.ts).
-function isCompNode(node: ComfyNode): boolean {
-  return String(node?.comfyClass ?? "") === "ImageOpsComp";
+/** Refresh what a control displays, without calling it. */
+export function setControl(node: ComfyNode, name: string, value: string | number | boolean, options?: Record<string, unknown>): void {
+  const widget = findWidget(node, name);
+  if (!widget) return;
+  if (options) for (const [key, option] of Object.entries(options)) {
+    if (JSON.stringify(widget.options?.[key]) !== JSON.stringify(option)) widget.options = { ...widget.options, [key]: option };
+  }
+  if (widget.value !== value) widget.value = value;
 }
 
-function shouldUseCompactIntWidget(node: ComfyNode): boolean {
-  return isFrameRangeNode(node) || isAppendNode(node) || isCompNode(node) || isImageOpsNativeUiClass(node.comfyClass);
-}
-
-function supportsCompactUi(node: ComfyNode, widget: ComfyWidget | null): boolean {
-  if (!widget?.name || widget.name === "preview" || isWidgetHidden(widget)) return false;
-  const spec = getWidgetInputSpec(node, widget.name);
-  if (!spec) return false;
-  if (Array.isArray(spec.typeSpec)) return true;
-  const kind = String(spec.typeSpec ?? "").trim().toUpperCase();
-  if (kind === "INT" && !shouldUseCompactIntWidget(node)) return false;
-  return kind === "BOOLEAN" || kind === "INT" || kind === "FLOAT" || kind === "STRING" || kind === "COLOR" || kind === "COMBO";
-}
-
-export function listCompactUiWidgets(node: ComfyNode): ComfyWidget[] {
-  return (node?.widgets ?? []).filter((widget) => supportsCompactUi(node, widget));
-}
-
-export function hideCompactUiWidgets(node: ComfyNode): void {
-  // No-op: Disabled in favor of native ComfyUI widgets to prevent masking input connection slots (INT/FLOAT)
+export function setControlLabel(node: ComfyNode, name: string, label: string): void {
+  const widget = findWidget(node, name);
+  if (widget && widget.label !== label) widget.label = label;
 }
 
 function cloneDefaultValue<T>(value: T): T {

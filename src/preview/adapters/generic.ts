@@ -82,7 +82,7 @@ export function genericAdapters(): Adapter[] {
         return has("temperature") && has("hue") && has("brightness") && has("contrast") && has("saturation") && has("gamma");
       },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.colorCorrect(ctx, canvasSize, node); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<HTMLCanvasElement> { return ops.colorCorrect(ctx, canvasSize, node); }
     },
     {
       name: "generic:levels_like",
@@ -93,7 +93,7 @@ export function genericAdapters(): Adapter[] {
         return has("in_min") && has("in_max") && has("gamma");
       },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.levels(ctx, canvasSize, node, { generic: true }); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.levels(ctx, canvasSize, node); }
     },
     {
       name: "generic:huesat_like",
@@ -104,7 +104,7 @@ export function genericAdapters(): Adapter[] {
         return (has("hue") || has("hue_deg")) && (has("saturation") || has("sat"));
       },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.hueSat(ctx, canvasSize, node, { generic: true }); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.hueSat(ctx, canvasSize, node); }
     },
     {
       name: "generic:resize_like",
@@ -163,7 +163,7 @@ export function genericAdapters(): Adapter[] {
       },
       inputs: 1,
       inputIndexes: (node: ComfyNode): number[] => defaultImageIndexes(node, 1),
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.blur(ctx, canvasSize, node); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<HTMLCanvasElement> { return ops.blur(ctx, canvasSize, node); }
     },
     {
       name: "generic:sharpen_like",
@@ -190,7 +190,7 @@ export function genericAdapters(): Adapter[] {
       async apply({ ctx, canvasSize, node, inputs }: AdapterApplyContext): Promise<HTMLCanvasElement | void> {
         if (!inputs[1]) return;
         if (inputs.length >= 3) return ops.composite(ctx, canvasSize, node, inputs);
-        ops.merge(ctx, canvasSize, node, inputs[1], { generic: true });
+        return ops.merge(ctx, canvasSize, node, inputs[1]);
       }
     },
     {
@@ -216,8 +216,7 @@ export function genericAdapters(): Adapter[] {
       inputIndexes: (node: ComfyNode): number[] => defaultImageIndexes(node, 1),
       async apply({ ctx, canvasSize, node, outputSlot }: AdapterApplyContext): Promise<HTMLCanvasElement | void> {
         if (hasWidget(node, "channel")) {
-          ops.channel(ctx, canvasSize, node);
-          return;
+          return ops.channel(ctx, canvasSize, node);
         }
         return ops.channelSplit(ctx, canvasSize, node, outputSlot ?? 0);
       }

@@ -15,7 +15,7 @@ function wasAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.levels(ctx, canvasSize, node, { wasCompat: true });
+        ops.levels(ctx, canvasSize, node);
       }
     },
     {
@@ -28,7 +28,7 @@ function wasAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.hueSat(ctx, canvasSize, node, { wasCompat: true });
+        ops.hueSat(ctx, canvasSize, node);
       }
     },
     {
@@ -40,7 +40,7 @@ function wasAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.invert(ctx, canvasSize, node);
+        return ops.invert(ctx, canvasSize, node);
       }
     },
     {
@@ -52,7 +52,7 @@ function wasAdapters() {
       },
       inputs: 2,
       async apply({ ctx, canvasSize, node, inputs }) {
-        ops.merge(ctx, canvasSize, node, inputs[1], { wasCompat: true });
+        return ops.merge(ctx, canvasSize, node, inputs[1]);
       }
     }
   ];

@@ -1,13 +1,18 @@
-import { clampCompRotation, clampCompScale, getCompLayerOutputCorners, getCompSlots } from "../comp.js";
+import { clampCompRotation, clampCompScale, COMP_BLEND_MODES, getCompLayerOutputCorners, getCompSlots } from "../comp.js";
 import {
   cloneCompCorners,
   compDragHandleToCorner,
+  compLayerName,
   ensureCompInputs,
   getCompCursor,
-  removeSelectedCompLayer
+  removeSelectedCompLayer,
+  transformCompLayer,
+  updateCompControls,
+  updateSelectedCompLayer
 } from "../nodes/comp.js";
-import { getCanvasPointer, screenToWorld } from "../shared/geometry.js";
-import { findWidget, resetNodeWidgetsToDefaults, setWidgetValue, widgetBoolean, widgetNumber } from "../shared/widgets.js";
+import { holdPlayback } from "../shared/playback.js";
+import { getPreviewWorldPoint } from "../shared/geometry.js";
+import { addControl } from "../shared/widgets.js";
 function safeSetPointerCapture(el, pointerId) {
   try {
     el.setPointerCapture?.(pointerId);
@@ -25,33 +30,46 @@ function rotatePoint(x, y, angleRad) {
   const sin = Math.sin(angleRad);
   return { x: x * cos - y * sin, y: x * sin + y * cos };
 }
-function aspectRatioValue(value) {
-  switch (String(value || "custom").trim().toLowerCase()) {
-    case "1/1":
-    case "1:1":
-      return 1;
-    case "3/4":
-    case "3:4":
-      return 3 / 4;
-    case "4/3":
-    case "4:3":
-      return 4 / 3;
-    case "16/9":
-    case "16:9":
-      return 16 / 9;
-    case "9/16":
-    case "9:16":
-      return 9 / 16;
-    default:
-      return null;
-  }
-}
-function applyCompAspectRatio(node, ratioName) {
-  const ratio = aspectRatioValue(ratioName);
-  if (!ratio) return;
-  if (widgetBoolean(node, "use_first_layer_size", true) || widgetBoolean(node, "auto_layering", false)) return;
-  const width = Math.max(1, Math.round(widgetNumber(node, "width", 1024)));
-  setWidgetValue(findWidget(node, "height"), Math.max(1, Math.round(width / ratio)));
+function attachCompControls(node, ctx) {
+  const st = node.__imageops_state;
+  if (!st) return;
+  const refresh = () => {
+    updateCompControls(node);
+    ctx.markPreviewInteraction(node);
+    ctx.refreshNode(node);
+  };
+  const edit = (updater) => {
+    updateSelectedCompLayer(node, updater);
+    refresh();
+  };
+  addControl(node, { type: "combo", name: "layer", options: { values: ["Layer 1"] } }, (name) => {
+    st.compSelectedSlot = getCompSlots(node).find((slot) => compLayerName(slot.slot) === name)?.slot ?? st.compSelectedSlot;
+    refresh();
+  });
+  addControl(node, { type: "toggle", name: "layer_visible", label: "visible", value: true }, (visible) => edit((layer) => {
+    layer.enabled = visible;
+  }));
+  addControl(node, { type: "combo", name: "layer_blend", label: "blend", value: "over", options: { values: [...COMP_BLEND_MODES] } }, (mode) => edit((layer) => {
+    layer.mode = mode;
+  }));
+  addControl(node, { type: "slider", name: "layer_opacity", label: "opacity", value: 1, options: { min: 0, max: 1, step2: 0.01, precision: 2 } }, (opacity) => edit((layer) => {
+    layer.opacity = opacity;
+  }));
+  addControl(node, { type: "number", name: "layer_scale", label: "scale", value: 1, options: { min: 0.05, max: 8, step2: 0.01, precision: 2 } }, (scale) => edit((layer) => transformCompLayer(node, layer, scale, layer.rotationDeg)));
+  addControl(node, { type: "number", name: "layer_rotation", label: "rotation", value: 0, options: { min: -180, max: 180, step2: 1, precision: 1 } }, (degrees) => edit((layer) => transformCompLayer(node, layer, layer.scale, degrees)));
+  addControl(node, { type: "combo", name: "handles", value: "scale", options: { values: ["scale", "corner pin"] } }, (mode) => {
+    st.compEditMode = mode === "corner pin" ? "cornerpin" : "resize";
+    refresh();
+  });
+  addControl(node, { type: "button", name: "add_layer", label: "Add layer" }, () => {
+    ensureCompInputs(node, getCompSlots(node).length + 1);
+    const layers = ctx.ensureCompState(node);
+    st.compSelectedSlot = layers[layers.length - 1]?.slot ?? st.compSelectedSlot;
+    refresh();
+  });
+  addControl(node, { type: "button", name: "remove_layer", label: "Remove layer" }, () => {
+    if (removeSelectedCompLayer(node)) refresh();
+  });
 }
 function attachInteractions(node, ctx) {
   const st = node.__imageops_state;
@@ -60,89 +78,10 @@ function attachInteractions(node, ctx) {
   let moveRafPending = false;
   const canvas = st.canvas;
   const listenerOptions = st._abortController?.signal ? { signal: st._abortController.signal } : void 0;
-  const worldPt = (event) => {
-    const raw = getCanvasPointer(canvas, event);
-    return screenToWorld(raw.x, raw.y, st.previewZoom ?? 1, st.previewPanX ?? 0, st.previewPanY ?? 0, canvas.width);
-  };
-  if (st.compAddButton) {
-    st.compAddButton.addEventListener("click", (event) => {
-      event.preventDefault();
-      ensureCompInputs(node, Math.max(1, getCompSlots(node).length + 1));
-      const layers = ctx.ensureCompState(node);
-      st.compSelectedSlot = layers[layers.length - 1]?.slot ?? st.compSelectedSlot;
-      ctx.updateCompControls(node);
-      ctx.markPreviewInteraction(node);
-      ctx.markCanvasDirty();
-      ctx.schedule(node, () => {
-        ctx.startLoopIfVideo(node);
-        ctx.refreshDependents(node);
-      }, 0);
-    }, listenerOptions);
-  }
-  if (st.compRemoveButton) {
-    st.compRemoveButton.addEventListener("click", (event) => {
-      event.preventDefault();
-      if (!removeSelectedCompLayer(node)) return;
-      ctx.updateCompControls(node);
-      ctx.markPreviewInteraction(node);
-      ctx.markCanvasDirty();
-      ctx.schedule(node, () => {
-        ctx.startLoopIfVideo(node);
-        ctx.refreshDependents(node);
-      }, 0);
-    }, listenerOptions);
-  }
-  st.compResetButton?.addEventListener("click", (event) => {
-    event.preventDefault();
-    resetNodeWidgetsToDefaults(node);
-    st.compSelectedSlot = null;
-    ctx.updateCompControls(node);
-    ctx.markPreviewInteraction(node);
-    ctx.markCanvasDirty();
-    ctx.schedule(node, () => {
-      ctx.startLoopIfVideo(node);
-      ctx.refreshDependents(node);
-    }, 0);
-  }, listenerOptions);
-  st.compResizeButton?.addEventListener("click", (event) => {
-    event.preventDefault();
-    st.compEditMode = "resize";
-    ctx.updateCompControls(node);
-    ctx.markPreviewInteraction(node);
-    ctx.markCanvasDirty();
-  }, listenerOptions);
-  st.compCornerPinButton?.addEventListener("click", (event) => {
-    event.preventDefault();
-    st.compEditMode = "cornerpin";
-    ctx.updateCompControls(node);
-    ctx.markPreviewInteraction(node);
-    ctx.markCanvasDirty();
-  }, listenerOptions);
-  st.compModeSelect?.addEventListener("change", () => {
-    ctx.updateSelectedCompLayer(node, (layer) => {
-      layer.mode = st.compModeSelect?.value ?? "over";
-    }, false);
-    ctx.markPreviewInteraction(node);
-    ctx.markCanvasDirty();
-    ctx.schedule(node, () => {
-      ctx.startLoopIfVideo(node);
-      ctx.refreshDependents(node);
-    }, 0);
-  }, listenerOptions);
-  st.compOpacityInput?.addEventListener("input", () => {
-    ctx.updateSelectedCompLayer(node, (layer) => {
-      layer.opacity = Math.max(0, Math.min(1, Number(st.compOpacityInput?.value ?? 100) / 100));
-    });
-    ctx.markPreviewInteraction(node);
-    ctx.markCanvasDirty();
-    ctx.schedule(node, () => {
-      ctx.startLoopIfVideo(node);
-      ctx.refreshDependents(node);
-    }, 0);
-  }, listenerOptions);
+  const worldPt = (event) => getPreviewWorldPoint(st, event);
   canvas.addEventListener("pointerdown", (event) => {
     const point = worldPt(event);
-    const hit = ctx.getCompHit(node, canvas.width, canvas.height, point.x, point.y);
+    const hit = ctx.getCompHit(node, st.previewSize, st.previewSize, point.x, point.y);
     if (!hit) return;
     event.preventDefault();
     event.stopPropagation();
@@ -163,8 +102,8 @@ function attachInteractions(node, ctx) {
       startScale: layer.scale,
       startRotationDeg: layer.rotationDeg,
       startPointerAngle: Math.atan2(
-        point.y - hit.layer.centerY * canvas.height / Math.max(1, st.compOutputHeight || canvas.height),
-        point.x - hit.layer.centerX * canvas.width / Math.max(1, st.compOutputWidth || canvas.width)
+        point.y - hit.layer.centerY * st.previewSize / Math.max(1, st.compOutputHeight || st.previewSize),
+        point.x - hit.layer.centerX * st.previewSize / Math.max(1, st.compOutputWidth || st.previewSize)
       ),
       startLeft: hit.layer.left,
       startTop: hit.layer.top,
@@ -186,12 +125,12 @@ function attachInteractions(node, ctx) {
     const point = worldPt(event);
     const drag = st.compDrag;
     if (!drag || drag.pointerId !== event.pointerId) {
-      canvas.style.cursor = getCompCursor(ctx.getCompHit(node, canvas.width, canvas.height, point.x, point.y)?.mode ?? null);
+      canvas.style.cursor = getCompCursor(ctx.getCompHit(node, st.previewSize, st.previewSize, point.x, point.y)?.mode ?? null);
       return;
     }
     event.preventDefault();
-    const outputPoint = ctx.compCanvasToOutputPoint(node, canvas.width, canvas.height, point.x, point.y);
-    const startOutputPoint = ctx.compCanvasToOutputPoint(node, canvas.width, canvas.height, drag.startCanvasX, drag.startCanvasY);
+    const outputPoint = ctx.compCanvasToOutputPoint(node, st.previewSize, st.previewSize, point.x, point.y);
+    const startOutputPoint = ctx.compCanvasToOutputPoint(node, st.previewSize, st.previewSize, drag.startCanvasX, drag.startCanvasY);
     ctx.updateSelectedCompLayer(node, (layer) => {
       const corners = cloneCompCorners(drag.startCorners) ?? getCompLayerOutputCorners(
         st.compOutputWidth || 1,
@@ -259,7 +198,9 @@ function attachInteractions(node, ctx) {
       moveRafPending = true;
       requestAnimationFrame(() => {
         moveRafPending = false;
+        holdPlayback(node);
         ctx.refreshPreviewOnly(node);
+        ctx.refreshDependents(node);
       });
     }
   }, listenerOptions);
@@ -268,7 +209,7 @@ function attachInteractions(node, ctx) {
     st.compDrag = null;
     safeReleasePointerCapture(canvas, event.pointerId);
     const point = worldPt(event);
-    canvas.style.cursor = getCompCursor(ctx.getCompHit(node, canvas.width, canvas.height, point.x, point.y)?.mode ?? null);
+    canvas.style.cursor = getCompCursor(ctx.getCompHit(node, st.previewSize, st.previewSize, point.x, point.y)?.mode ?? null);
     ctx.updateSelectedCompLayer(node, (_layer) => {
     }, true);
     ctx.markPreviewInteraction(node);
@@ -332,5 +273,6 @@ function attachInteractions(node, ctx) {
   }
 }
 export {
+  attachCompControls,
   attachInteractions
 };

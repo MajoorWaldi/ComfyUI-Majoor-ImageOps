@@ -34,6 +34,8 @@ def test_example_is_up_to_date(generator, definitions, workflow):
     """Regenerating with the versions stored in the file must reproduce it byte for byte."""
     from comfy_api.latest import io
 
+    if not hasattr(io, "VideoEdit"):
+        pytest.skip("the example includes native Video Edit widgets on recent ComfyUI releases")
     if not hasattr(io, "Layers"):
         pytest.skip("the example is generated on ComfyUI 0.31+, where ImageOpsComp has its layers output")
     majoor = next(n for n in workflow["nodes"] if n["type"] != "LoadImage")
@@ -92,7 +94,11 @@ def test_widget_values_match_the_schemas(generator, definitions, workflow):
         if node["type"] == "LoadImage":
             continue
         widgets = generator._inputs_by_kind(definitions[node["type"]])[1]
-        assert len(node["widgets_values"]) == len(widgets), node["type"]
+        names = [name for widget in widgets for name in ([widget[0], "control_after_generate"] if widget[0] == "seed" else [widget[0]])]
+        values = dict(zip(names, node["widgets_values"], strict=True))
+        for name, _, options, _ in widgets:
+            if "min" in options:
+                assert options["min"] <= values[name] <= options["max"], f"{node['type']}.{name}"
 
 
 def test_execution_order_follows_the_links(workflow):

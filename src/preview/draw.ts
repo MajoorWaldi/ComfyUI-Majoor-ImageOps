@@ -291,17 +291,6 @@ async function drawOverlayPayload(
   ctx.restore();
 }
 
-export async function loadOverlayCanvas(overlayData: string, width: number, height: number): Promise<HTMLCanvasElement> {
-  const canvas = makeCanvas(width, height);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return canvas;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  await drawOverlayPayload(ctx, overlayData, canvas.width, canvas.height);
-  return canvas;
-}
-
 export async function resolveDrawOverlayCanvas(node: ComfyNode, width: number, height: number): Promise<HTMLCanvasElement> {
   const targetWidth = normalizeCanvasDimension(width, 1);
   const targetHeight = normalizeCanvasDimension(height, 1);

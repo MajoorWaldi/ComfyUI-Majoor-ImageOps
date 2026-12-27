@@ -1,314 +1,165 @@
-from __future__ import annotations
-
 import json
 import math
-from typing import Any
+import re
 
 import torch
 from comfy_api.latest import io
 
-from ._helpers import (
-    COMP_BLEND_MODES,
-    _alpha_mask_from_image,
-    _coerce_media_to_tensor,
-    _composite_comp_layer,
-    _compute_comp_rect,
-    _make_comp_canvas,
-    _scalar,
-)
-from ._progress import start_progress
-from ._preview import build_node_preview_result
-from .core.memory import check_budget
-from .core.batch import match_batch
-from ._helpers import _prepare_mask_tensor
+from ._effect import CATEGORY, process_chunks
+from .core.alpha import alpha_mask, ensure_rgba, premultiply
+from .core.batch import cycle_to_length
+from .core.blend import normalize_blend_mode
+from .core.color import hex_to_rgb
+from .core.compose import COMP_MODES, composite
+from .core.masks import invert_frames, output_mask, prepare_mask
+from .core.media import load_clip
+from .core.memory import check_budget, to_intermediate
+from .core.params import scalar
+from .core.sampling import finish_premultiplied, homography, warp
 
-
-def _sorted_layer_numbers(inputs: dict[str, Any]) -> list[int]:
-    numbers = set()
-    for key in inputs:
-        if not isinstance(key, str):
-            continue
-        if key.startswith("image_") or key.startswith("mask_"):
-            suffix = key.split("_", 1)[1]
-            try:
-                numbers.add(int(suffix))
-            except ValueError:
-                continue
-    return sorted(numbers)
-
-
-def _default_layer(slot: str, index: int) -> dict[str, Any]:
-    offset = min(index, 4) * 0.04
-    return {
-        "slot": slot,
-        "center_x": 0.5 + offset,
-        "center_y": 0.5 + offset,
-        "scale": 1.0 if index == 0 else 0.5,
-        "rotate_deg": 0.0,
-        "opacity": 1.0,
-        "mode": "over",
-        "enabled": True,
-        "tl_x": None,
-        "tl_y": None,
-        "tr_x": None,
-        "tr_y": None,
-        "bl_x": None,
-        "bl_y": None,
-        "br_x": None,
-        "br_y": None,
-    }
-
-
-def _normalize_layer(entry: dict[str, Any], slot: str, index: int) -> dict[str, Any]:
-    default = _default_layer(slot, index)
-    data = default | dict(entry or {})
-    data["slot"] = slot
-    data["center_x"] = _scalar(data.get("center_x", default["center_x"]))
-    data["center_y"] = _scalar(data.get("center_y", default["center_y"]))
-    data["scale"] = _scalar(max(0.05, min(8.0, _scalar(data.get("scale", default["scale"])))))
-    data["rotate_deg"] = _scalar(
-        data.get(
-            "rotate_deg",
-            data.get("rotation_deg", data.get("rotation", default["rotate_deg"])),
-        )
-    )
-    data["opacity"] = _scalar(max(0.0, min(1.0, _scalar(data.get("opacity", default["opacity"])))))
-    mode = str(data.get("mode", default["mode"]) or "over").strip().lower().replace("-", "_").replace(" ", "_")
-    data["mode"] = mode if mode in COMP_BLEND_MODES else "over"
-    data["enabled"] = bool(data.get("enabled", True))
-    for key in ("tl_x", "tl_y", "tr_x", "tr_y", "bl_x", "bl_y", "br_x", "br_y"):
-        value = data.get(key)
-        data[key] = None if value in (None, "") else max(-2.0, min(3.0, _scalar(value)))
-    return data
-
-
-def _parse_layers_state(layers_json: str | dict | list | None, layer_numbers: list[int]) -> list[dict[str, Any]]:
-    parsed: dict[str, Any] | list[Any]
-    if isinstance(layers_json, (dict, list)):
-        parsed = layers_json
-    else:
-        raw = str(layers_json or "").strip()
-        if not raw:
-            parsed = {}
-        else:
-            try:
-                parsed = json.loads(raw)
-            except json.JSONDecodeError:
-                parsed = {}
-
-    if isinstance(parsed, dict):
-        source_layers = parsed.get("layers", [])
-    elif isinstance(parsed, list):
-        source_layers = parsed
-    else:
-        source_layers = []
-
-    lookup: dict[str, dict[str, Any]] = {}
-    for entry in source_layers:
-        if not isinstance(entry, dict):
-            continue
-        slot = str(entry.get("slot") or "").strip()
-        if slot:
-            lookup[slot] = entry
-
-    layers: list[dict[str, Any]] = []
-    for index, number in enumerate(layer_numbers):
-        slot = f"image_{number}"
-        layers.append(_normalize_layer(lookup.get(slot, {}), slot, index))
-    return layers
-
-
-def _largest_connected_layer_size(tensors: list[tuple[dict[str, Any], torch.Tensor, Any]]) -> tuple[int, int]:
-    out_h = max(int(image.shape[1]) for _, image, _ in tensors)
-    out_w = max(int(image.shape[2]) for _, image, _ in tensors)
-    return out_h, out_w
-
-
-# io.Layers needs ComfyUI 0.31+; older versions simply do not get the extra output.
-HAS_LAYERS_OUTPUT = hasattr(io, "Layers")
+CORNERS = ("tl_x", "tl_y", "tr_x", "tr_y", "bl_x", "bl_y", "br_x", "br_y")
 LAYER_BLEND_NAMES = {"over": "normal", "add": "linear-dodge"}
 
 
-def _layers_document(tensors, out_w: int, out_h: int) -> dict[str, Any]:
-    """The comp as a core LAYERS document: first frame of each layer, unpinned placement."""
+def read_layer(entry: dict, slot: str, index: int) -> dict:
+    """Layer settings written by the Comp editor, completed with the defaults of a new layer."""
+    offset = min(index, 4) * 0.04
+
+    def number(key, default):
+        value = entry.get(key)
+        return default if value in (None, "") else float(value)
+
+    corners = [number(key, None) for key in CORNERS]
+    mode = normalize_blend_mode(entry.get("mode"))
+    return {
+        "slot": slot,
+        "center_x": number("center_x", 0.5 + offset),
+        "center_y": number("center_y", 0.5 + offset),
+        "scale": max(0.05, min(8.0, number("scale", 1.0 if index == 0 else 0.5))),
+        "rotate_deg": number("rotate_deg", 0.0),
+        "opacity": max(0.0, min(1.0, number("opacity", 1.0))),
+        "mode": mode if mode in COMP_MODES else "over",
+        "enabled": bool(entry.get("enabled", True)),
+        "corners": None if None in corners else corners,
+    }
+
+
+def layer_rect(layer: dict, source_w: int, source_h: int, out_w: int, out_h: int) -> tuple[int, int, int, int]:
+    """x, y, width, height of a layer before rotation, in whole pixels so that unscaled layers stay sharp."""
+    w, h = max(1, round(source_w * layer["scale"])), max(1, round(source_h * layer["scale"]))
+    return round(layer["center_x"] * out_w - w / 2.0), round(layer["center_y"] * out_h - h / 2.0), w, h
+
+
+def layer_quad(layer: dict, source_w: int, source_h: int, out_w: int, out_h: int) -> torch.Tensor:
+    """[4,2] canvas positions of the layer corners: top left, top right, bottom left, bottom right."""
+    if layer["corners"]:
+        return torch.tensor(layer["corners"], dtype=torch.float64).view(4, 2) * torch.tensor([out_w, out_h], dtype=torch.float64)
+    x, y, w, h = layer_rect(layer, source_w, source_h, out_w, out_h)
+    angle = math.radians(layer["rotate_deg"])
+    rotation = torch.tensor([[math.cos(angle), math.sin(angle)], [-math.sin(angle), math.cos(angle)]], dtype=torch.float64)
+    corners = torch.tensor([[-w, -h], [w, -h], [-w, h], [w, h]], dtype=torch.float64) / 2.0
+    return corners @ rotation + torch.tensor([x + w / 2.0, y + h / 2.0], dtype=torch.float64)
+
+
+def layers_document(layers: list[tuple], out_w: int, out_h: int) -> dict:
+    """The comp as a core LAYERS document, from the first frame of each layer."""
     items = []
-    for z_index, (layer, image_tensor, mask_value) in enumerate(tensors):
-        frame = image_tensor[:1]
-        source_h, source_w = int(frame.shape[1]), int(frame.shape[2])
-        left, top, draw_w, draw_h = _compute_comp_rect(out_w, out_h, source_w, source_h, layer["center_x"], layer["center_y"], layer["scale"])
+    for z_index, (layer, frames, mask) in enumerate(layers):
+        source_h, source_w = frames.shape[1:3]
+        x, y, w, h = layer_rect(layer, source_w, source_h, out_w, out_h)
         item = {
-            "type": "raster",
-            "image": frame,
-            "x": left,
-            "y": top,
-            "w": draw_w,
-            "h": draw_h,
-            "rotation": math.radians(float(layer["rotate_deg"])),
-            "z_index": z_index,
-            "name": layer["slot"],
-            "opacity": float(layer["opacity"]),
-            "blend_mode": LAYER_BLEND_NAMES.get(layer["mode"], layer["mode"].replace("_", "-")),
-            "visible": bool(layer["enabled"]),
+            "type": "raster", "image": frames[:1], "x": x, "y": y, "w": w, "h": h, "rotation": math.radians(layer["rotate_deg"]),
+            "z_index": z_index, "name": layer["slot"], "opacity": layer["opacity"],
+            "blend_mode": LAYER_BLEND_NAMES.get(layer["mode"], layer["mode"].replace("_", "-")), "visible": layer["enabled"],
         }
-        mask = _prepare_mask_tensor(mask_value, batch=1, height=source_h, width=source_w, device=frame.device, dtype=frame.dtype) if mask_value is not None else None
         if mask is not None:
-            item["mask"] = mask
+            item["mask"] = prepare_mask(mask, 1, source_h, source_w)
         items.append(item)
     return {"version": 1, "canvas": (out_w, out_h), "layers": items}
 
 
-def _comp_result(canvas: torch.Tensor, output_mask: torch.Tensor, layers_document: dict[str, Any]):
-    outputs = (canvas, output_mask, layers_document) if HAS_LAYERS_OUTPUT else (canvas, output_mask)
-    return build_node_preview_result(canvas, outputs, prefix="imageops_comp")
-
-
 class ImageOpsComp(io.ComfyNode):
+
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="ImageOpsComp",
             display_name="〽️ ImageOps Comp",
-            category="image/imageops", essentials_category="Image Tools",
+            category=CATEGORY,
+            essentials_category="Image Tools",
+            description="Layer compositor. The first layer is at the back.",
             search_aliases=["comp", "composite", "compositor", "image comp", "image composite"],
             accept_all_inputs=True,
             inputs=[
                 io.Boolean.Input("bypass", default=False),
-                io.Boolean.Input(
-                    "use_first_layer_size",
-                    default=True,
-                    label_on="From First Layer",
-                    label_off="Custom Format",
-                    tooltip="Use the first connected layer as the comp format. Disable to force Width/Height.",
-                ),
-                io.Boolean.Input(
-                    "auto_layering",
-                    default=False,
-                    label_on="Largest Layer",
-                    label_off="First/Custom",
-                    tooltip="Use the largest connected layer dimensions as the canvas format.",
-                ),
+                io.Boolean.Input("use_first_layer_size", default=True, label_on="From First Layer", label_off="Custom Format", tooltip="Format of the comp: the first connected layer, or width and height."),
+                io.Boolean.Input("auto_layering", default=False, label_on="Largest Layer", label_off="First/Custom", tooltip="Use the size of the largest layer instead."),
                 io.Int.Input("width", default=1024, min=1, max=8192, step=1),
                 io.Int.Input("height", default=1024, min=1, max=8192, step=1),
                 io.Color.Input("background_color", default="#000000"),
                 io.String.Input("layers_json", default='{"version":1,"layers":[]}', socketless=True),
                 io.Boolean.Input("invert_mask", default=False),
+                io.Combo.Input("background", options=["color", "transparent"], default="color", optional=True, tooltip="color: opaque picture over background_color. transparent: RGBA picture, to composite again."),
             ],
             outputs=[
                 io.Image.Output("image", display_name="image"),
-                io.Mask.Output("mask", display_name="mask"),
-                *([io.Layers.Output("layers", display_name="layers", tooltip="Layers as a core LAYERS document (first frame of each layer, corner-pin distortion and background color not included), for the core layered image editor.")] if HAS_LAYERS_OUTPUT else []),
+                io.Mask.Output("mask", display_name="mask", tooltip="What the layers cover."),
+                io.Layers.Output("layers", display_name="layers", tooltip="First frame of each layer for the core layer editor, without corner pin and background."),
             ],
         )
 
     @classmethod
-    def execute(
-        cls,
-        bypass: bool = False,
-        use_first_layer_size: bool = True,
-        auto_layering: bool = False,
-        width: int = 1024,
-        height: int = 1024,
-        background_color: str = "#000000",
-        layers_json: str = '{"version":1,"layers":[]}',
-        invert_mask: bool = False,
-        **inputs,
-    ):
-        layer_numbers = _sorted_layer_numbers(inputs)
-        layers = _parse_layers_state(layers_json, layer_numbers)
-        connected_layers: list[tuple[dict[str, Any], Any, Any]] = []
+    def execute(cls, bypass, use_first_layer_size, auto_layering, width, height, background_color, layers_json, invert_mask, background="color", **inputs) -> io.NodeOutput:
+        saved = json.loads(layers_json or "{}")
+        saved = saved.get("layers", []) if isinstance(saved, dict) else saved
+        settings = {entry.get("slot"): entry for entry in saved}
+        # A layer keeps its rank when a lower slot is only connected to a mask.
+        numbers = sorted({int(match[1]) for match in (re.fullmatch(r"(?:image|mask)_(\d+)", name) for name in inputs) if match})
+        layers = []
+        for index, number in enumerate(numbers):
+            slot = f"image_{number}"
+            if inputs.get(slot) is not None:
+                layers.append((read_layer(settings.get(slot, {}), slot, index), load_clip(inputs[slot], slot).frames, inputs.get(f"mask_{number}")))
 
-        for layer in layers:
-            suffix = layer["slot"].split("_", 1)[1]
-            image_value = inputs.get(layer["slot"])
-            if image_value is None:
-                continue
-            mask_value = inputs.get(f"mask_{suffix}")
-            connected_layers.append((layer, image_value, mask_value))
+        out_w, out_h = scalar(width, int), scalar(height, int)
+        if layers and scalar(auto_layering, bool):
+            out_w, out_h = max(frames.shape[2] for _, frames, _ in layers), max(frames.shape[1] for _, frames, _ in layers)
+        elif layers and scalar(use_first_layer_size, bool):
+            out_h, out_w = layers[0][1].shape[1:3]
+        count = max((frames.shape[0] for _, frames, _ in layers), default=1)
+        document = layers_document(layers, out_w, out_h)
 
-        if not connected_layers:
-            progress = start_progress()
-            out_w = max(1, _scalar(width, int))
-            out_h = max(1, _scalar(height, int))
-            check_budget(1, out_h, out_w, 4, multiplier=1.5, label="ImageOps Comp (empty)")
-            blank = _make_comp_canvas(1, out_h, out_w, device="cpu", dtype=torch.float32, background_color=background_color)
-            output_mask = blank[..., 3]
-            if _scalar(invert_mask, bool):
-                output_mask = 1.0 - output_mask
-            progress.finish()
-            return _comp_result(blank, output_mask, _layers_document([], out_w, out_h))
+        if layers and scalar(bypass, bool):
+            _, frames, mask = layers[0]
+            frames = cycle_to_length(frames, count)
+            matte = output_mask(prepare_mask(mask, *frames.shape[:3], invert=invert_mask), frames, invert_mask)
+            return io.NodeOutput(to_intermediate(frames), to_intermediate(matte), document)
 
-        enabled_count = sum(1 for layer, _, _ in connected_layers if bool(layer.get("enabled", True)))
-        progress = start_progress(total=max(1, len(connected_layers) + enabled_count))
-        tensors: list[tuple[dict[str, Any], Any, Any]] = []
-        for layer, image_value, mask_value in connected_layers:
-            image_tensor = _coerce_media_to_tensor(image_value, layer["slot"]).float()
-            tensors.append((layer, image_tensor, mask_value))
-            progress.update()
+        check_budget(count, out_h, out_w, 5, multiplier=1.0, label="ImageOps Comp", device=torch.device("cpu"))
+        transparent = scalar(background, str) == "transparent"
+        base = torch.tensor([0.0] * 4 if transparent else hex_to_rgb(scalar(background_color, str)))
+        active = []
+        for layer, frames, mask in layers:
+            if layer["enabled"]:
+                source_h, source_w = frames.shape[1:3]
+                corners = torch.tensor([[0, 0], [source_w, 0], [0, source_h], [source_w, source_h]], dtype=torch.float64)
+                inverse, valid = homography(layer_quad(layer, source_w, source_h, out_w, out_h)[None], corners[None])
+                if valid:
+                    active.append((layer, frames, prepare_mask(mask, frames.shape[0] if mask is None or mask.ndim == 2 else max(frames.shape[0], mask.shape[0]), source_h, source_w), inverse))
 
-        if _scalar(auto_layering, bool):
-            out_h, out_w = _largest_connected_layer_size(tensors)
-        elif _scalar(use_first_layer_size, bool):
-            ref_tensor = tensors[0][1]
-            out_h = int(ref_tensor.shape[1])
-            out_w = int(ref_tensor.shape[2])
-        else:
-            out_w = max(1, _scalar(width, int))
-            out_h = max(1, _scalar(height, int))
+        def render(canvas, indices):
+            coverage = torch.zeros_like(canvas[..., 0])
+            for layer, frames, mask, inverse in active:
+                source = ensure_rgba(frames[[i % frames.shape[0] for i in indices]].to(canvas))
+                alpha = source[..., 3:4].clamp(0.0, 1.0)
+                if mask is not None:
+                    alpha = alpha * mask[[i % mask.shape[0] for i in indices]].to(canvas).unsqueeze(-1)
+                source = torch.cat([premultiply(source[..., :3], alpha), alpha], dim=-1)
+                source = finish_premultiplied(warp(source, inverse.to(canvas).expand(len(indices), 3, 3), out_w, out_h, "bicubic"))
+                canvas = composite(canvas, source, layer["mode"], layer["opacity"])
+                alpha = alpha_mask(source) * layer["opacity"]
+                coverage = alpha + coverage * (1.0 - alpha)
+            return canvas, coverage
 
-        batch = max(int(image.shape[0]) for _, image, _ in tensors)
-        device = tensors[0][1].device
-        dtype = tensors[0][1].dtype
-        # multiplier=2.0 covers canvas + per-layer accumulation during compositing
-        check_budget(batch, out_h, out_w, 4, multiplier=2.0, label="ImageOps Comp", device=device)
-        enabled_layers = [(layer, image_tensor, mask_value) for layer, image_tensor, mask_value in tensors if bool(layer.get("enabled", True))]
-
-        if _scalar(bypass, bool):
-            _, first_image, first_mask = tensors[0]
-            first_image_expanded, _ = match_batch(first_image, torch.empty(batch, 1, 1, 1), policy="loop")
-            result = first_image_expanded.to(device=device, dtype=dtype)
-            output_mask = _alpha_mask_from_image(result)
-            if first_mask is not None:
-
-                prepared = _prepare_mask_tensor(
-                    first_mask,
-                    batch=batch,
-                    height=result.shape[1],
-                    width=result.shape[2],
-                    device=result.device,
-                    dtype=result.dtype,
-                )
-                if prepared is not None:
-                    output_mask = prepared
-            if _scalar(invert_mask, bool):
-                output_mask = (1.0 - output_mask).clamp(0.0, 1.0)
-            progress.finish()
-            return _comp_result(result, output_mask, _layers_document(tensors, out_w, out_h))
-
-        canvas = _make_comp_canvas(batch, out_h, out_w, device=device, dtype=dtype, background_color=background_color)
-        for layer, image_tensor, mask_value in enabled_layers:
-            canvas = _composite_comp_layer(
-                canvas,
-                image_tensor,
-                mask_value,
-                mode=layer.get("mode", "over"),
-                opacity=layer.get("opacity", 1.0),
-                center_x=layer.get("center_x", 0.5),
-                center_y=layer.get("center_y", 0.5),
-                scale=layer.get("scale", 1.0),
-                rotate_deg=layer.get("rotate_deg", 0.0),
-                tl_x=layer.get("tl_x"),
-                tl_y=layer.get("tl_y"),
-                tr_x=layer.get("tr_x"),
-                tr_y=layer.get("tr_y"),
-                bl_x=layer.get("bl_x"),
-                bl_y=layer.get("bl_y"),
-                br_x=layer.get("br_x"),
-                br_y=layer.get("br_y"),
-            )
-            progress.update()
-
-        output_mask = canvas[..., 3].clamp(0.0, 1.0)
-        if _scalar(invert_mask, bool):
-            output_mask = (1.0 - output_mask).clamp(0.0, 1.0)
-        progress.finish()
-        return _comp_result(canvas, output_mask, _layers_document(tensors, out_w, out_h))
+        image, matte = process_chunks(base.expand(count, out_h, out_w, -1), render, 12.0)
+        return io.NodeOutput(image, invert_frames(matte, invert_mask), document)

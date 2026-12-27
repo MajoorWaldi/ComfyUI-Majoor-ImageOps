@@ -1,79 +1,73 @@
-from comfy_api.latest import io
 import torch
-from ._helpers import CHANNEL_OPTIONS, LUMA_WEIGHTS, _alpha_mask_from_image, _channel_mask_to_image, _extract_channel_mask, _prepare_mask_tensor, _scalar, _select_media_tensor
-from ._progress import start_progress
-from ._preview import build_node_preview_result
-from .core.video_io import extract_video_fps_audio, media_to_video
+from comfy_api.latest import io
 
-_SHUFFLE_SOURCES = ['R', 'G', 'B', 'A', 'Luma', 'Zero', 'One', 'Mask']
+from ._effect import CATEGORY, clip_output, image_input, mask_input, media_outputs, process_chunks
+from .core.alpha import alpha_mask
+from .core.color import luma
+from .core.masks import prepare_mask
+from .core.media import load_clip
+from .core.params import all_true, scalar
 
-
-def _resolve_shuffle_source(image: torch.Tensor, name: str, mask: torch.Tensor | None) -> torch.Tensor:
-    rgb = image[..., :3]
-    alpha = image[..., 3:4] if image.shape[-1] >= 4 else None
-    normalized = str(name or 'R').strip().lower()
-    if normalized == 'r':
-        return rgb[..., 0:1]
-    if normalized == 'g':
-        return rgb[..., 1:2]
-    if normalized == 'b':
-        return rgb[..., 2:3]
-    if normalized == 'a':
-        return alpha if alpha is not None else torch.ones_like(rgb[..., 0:1])
-    if normalized == 'luma':
-        lr, lg, lb = LUMA_WEIGHTS
-        return (rgb[..., 0:1] * lr + rgb[..., 1:2] * lg + rgb[..., 2:3] * lb)
-    if normalized == 'zero':
-        return torch.zeros_like(rgb[..., 0:1])
-    if normalized == 'one':
-        return torch.ones_like(rgb[..., 0:1])
-    if normalized == 'mask':
-        if mask is None:
-            raise ValueError('ImageOps Channel: "Mask" selected as a shuffle source but no mask is connected.')
-        return mask.unsqueeze(-1)
-    return rgb[..., 0:1]
+SHUFFLE_SOURCES = ["R", "G", "B", "A", "Luma", "Zero", "One", "Mask"]
+CHANNELS = {"Red": "R", "Green": "G", "Blue": "B", "Alpha": "A"}
 
 
-def _apply_shuffle(image: torch.Tensor, out_r: str, out_g: str, out_b: str, out_a: str, mask: torch.Tensor | None) -> torch.Tensor:
-    prepared_mask = _prepare_mask_tensor(mask, batch=image.shape[0], height=image.shape[1], width=image.shape[2], device=image.device, dtype=image.dtype) if mask is not None else None
-    channels = [
-        _resolve_shuffle_source(image, out_r, prepared_mask),
-        _resolve_shuffle_source(image, out_g, prepared_mask),
-        _resolve_shuffle_source(image, out_b, prepared_mask),
-        _resolve_shuffle_source(image, out_a, prepared_mask),
-    ]
-    return torch.cat(channels, dim=-1)
+def shuffle_source(image: torch.Tensor, name: str, mask: torch.Tensor | None) -> torch.Tensor:
+    if name in ("R", "G", "B"):
+        return image[..., "RGB".index(name)]
+    if name == "A":
+        return alpha_mask(image)
+    if name == "Luma":
+        return luma(image)[..., 0]
+    if name == "Zero":
+        return torch.zeros_like(image[..., 0])
+    if name == "One":
+        return torch.ones_like(image[..., 0])
+    if mask is None:
+        raise ValueError("ImageOps Channel: 'Mask' is selected as a source but no mask is connected.")
+    return mask
 
 
 class ImageOpsChannel(io.ComfyNode):
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        return io.Schema(node_id='ImageOpsChannel', display_name='〽️ Image Ops Channel', category='image/imageops', essentials_category='Image Tools', search_aliases=['channel', 'channels', 'rgb', 'alpha', 'red', 'green', 'blue', 'shuffle'], inputs=[io.Boolean.Input('bypass', default=False), io.Combo.Input('mode', options=['extract', 'shuffle'], default='extract', tooltip='extract: read one channel out as an image/mask (legacy behavior). shuffle: rebuild an RGBA image by routing each output channel from any source.'), io.Combo.Input('channel', options=['Red', 'Green', 'Blue', 'Alpha'], default='Red', tooltip='Used in extract mode.'), io.Combo.Input('out_r', options=_SHUFFLE_SOURCES, default='R', tooltip='Used in shuffle mode.'), io.Combo.Input('out_g', options=_SHUFFLE_SOURCES, default='G', tooltip='Used in shuffle mode.'), io.Combo.Input('out_b', options=_SHUFFLE_SOURCES, default='B', tooltip='Used in shuffle mode.'), io.Combo.Input('out_a', options=_SHUFFLE_SOURCES, default='A', tooltip='Used in shuffle mode.'), io.MultiType.Input('image', types=[io.Image, io.Video], tooltip='Images/Video input. Accepts IMAGE batches and VIDEO frame sources.', display_name='Images/Video', optional=True, extra_dict={'forceInput': True}), io.Mask.Input('mask', optional=True, tooltip='Available as a "Mask" source in shuffle mode.')], outputs=[io.Image.Output('image', display_name='image'), io.Mask.Output('mask', display_name='mask'), io.Video.Output('video', display_name='video', tooltip='Native VIDEO output. Carries the real audio/fps when a VIDEO (not a plain IMAGE batch) was connected.')])
+        return io.Schema(
+            node_id="ImageOpsChannel",
+            display_name="〽️ Image Ops Channel",
+            category=CATEGORY,
+            essentials_category="Image Tools",
+            description="Read one channel as image and mask, or rebuild an RGBA image from any channels.",
+            search_aliases=["channel", "channels", "rgb", "alpha", "red", "green", "blue", "shuffle"],
+            inputs=[
+                io.Boolean.Input("bypass", default=False),
+                io.Combo.Input("mode", options=["extract", "shuffle"], default="extract", tooltip="extract reads one channel. shuffle routes a source to each output channel."),
+                io.Combo.Input("channel", options=list(CHANNELS), default="Red", tooltip="Used in extract mode."),
+                io.Combo.Input("out_r", options=SHUFFLE_SOURCES, default="R", tooltip="Used in shuffle mode."),
+                io.Combo.Input("out_g", options=SHUFFLE_SOURCES, default="G", tooltip="Used in shuffle mode."),
+                io.Combo.Input("out_b", options=SHUFFLE_SOURCES, default="B", tooltip="Used in shuffle mode."),
+                io.Combo.Input("out_a", options=SHUFFLE_SOURCES, default="A", tooltip="Used in shuffle mode."),
+                image_input(),
+                mask_input("The 'Mask' source of shuffle mode."),
+            ],
+            outputs=media_outputs(),
+        )
 
     @classmethod
-    def execute(cls, image=None, bypass=False, mode='extract', channel='Red', out_r='R', out_g='G', out_b='B', out_a='A', video=None, mask=None, **kwargs):
-        source = _select_media_tensor(image, video)
-        fps, audio, sample_rate = extract_video_fps_audio(image)
-        progress = start_progress()
-        if _scalar(bypass, bool):
-            output_mask = _alpha_mask_from_image(source)
-            progress.finish()
-            return build_node_preview_result(source, (source, output_mask, media_to_video(source, fps, audio, sample_rate)), prefix='imageops_channel')
-        if str(_scalar(mode, str)).strip().lower() == 'shuffle':
-            result = _apply_shuffle(source.float(), out_r, out_g, out_b, out_a, mask)
-            output_mask = result[..., 3]
-            progress.finish()
-            return build_node_preview_result(result, (result, output_mask, media_to_video(result, fps, audio, sample_rate)), prefix='imageops_channel')
-        extracted = _extract_channel_mask(source, channel)
-        if str(_scalar(channel, str)).strip().lower() == 'alpha':
-            result = source.clone()
-            if result.shape[-1] < 4:
-                result = _channel_mask_to_image(extracted, source)
-            else:
-                result[..., :3] = 1.0
-                result[..., 3] = extracted.to(device=result.device, dtype=result.dtype)
-        else:
-            result = _channel_mask_to_image(extracted, source)
-        progress.finish()
-        return build_node_preview_result(result, (result, extracted, media_to_video(result, fps, audio, sample_rate)), prefix='imageops_channel')
+    def execute(cls, bypass, mode, channel, out_r, out_g, out_b, out_a, image=None, mask=None) -> io.NodeOutput:
+        clip = load_clip(image)
+        if all_true(bypass):
+            return clip_output(clip, alpha_mask(clip.frames))
+
+        def extract(source, frames, matte):
+            value = shuffle_source(source, CHANNELS[scalar(channel, str)], None)
+            return value.unsqueeze(-1).expand(-1, -1, -1, 3), value.clamp(0.0, 1.0)
+
+        def shuffle(source, frames, matte):
+            out = torch.stack([shuffle_source(source, scalar(name, str), matte) for name in (out_r, out_g, out_b, out_a)], dim=-1)
+            out[..., 3].clamp_(0.0, 1.0)
+            return out, out[..., 3]
+
+        process = shuffle if scalar(mode, str) == "shuffle" else extract
+        out, out_mask = process_chunks(clip.frames, process, 4.0, prepare_mask(mask, *clip.frames.shape[:3]))
+        return clip_output(clip.with_frames(out), out_mask)

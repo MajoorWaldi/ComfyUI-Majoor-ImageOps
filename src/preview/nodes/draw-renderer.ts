@@ -1,3 +1,4 @@
+import { mediaInputIndex } from "../shared/video-edit.js";
 import type { ComfyNode, DrawRenderSession } from "../../types.js";
 import {
     clampDrawDimension,
@@ -19,7 +20,6 @@ import { ensurePreviewWidget } from "../shared/preview-widget.js";
 import { ensureState, getRenderCanvasSize, setInfo } from "../shared/state.js";
 import {
     findWidget,
-    setWidgetStringValue,
     setWidgetValue,
     widgetBoolean,
     widgetNumber,
@@ -31,7 +31,6 @@ import {
     isNode as isDrawNode,
     syncDrawWidgets,
     updateDrawOverlayWidget,
-    updateDrawToolButtons,
 } from "./draw.js";
 
 export function strokeStyle(color: string, opacity: number): string {
@@ -274,10 +273,7 @@ export function popDrawUndoSnapshot(node: ComfyNode): HTMLCanvasElement | null {
 export function setDrawBrushSize(node: ComfyNode, size: number): void {
   const nextSize = clampDrawSize(size, widgetNumber(node, "brush_size", 10));
   setWidgetValue(findWidget(node, "brush_size"), nextSize);
-  const st = ensureState(node);
-  if (st.drawSizeInput) st.drawSizeInput.value = String(nextSize);
-  if (st.drawSizeLabel) st.drawSizeLabel.textContent = String(nextSize);
-  st.drawSizeHintUntil = performance.now() + 900;
+  ensureState(node).drawSizeHintUntil = performance.now() + 900;
 }
 
 export function ensureDrawCanvasSize(node: ComfyNode, width: number, height: number, persist: boolean = false): void {
@@ -308,35 +304,6 @@ export function deriveMaskCanvasFromCanvas(source: HTMLCanvasElement): any {
   return output;
 }
 
-/**
- * Convert any mask canvas (prepared or display format) to an opaque white-on-black
- * display canvas: any pixel with matte > 0 → RGB=255, A=255; otherwise RGB=0, A=255.
- * Used exclusively for the Preview bridge display — not for the compositing pipeline.
- */
-export function maskToOpaqueDisplayCanvas(source: HTMLCanvasElement): any {
-  const output = createOffscreenCanvas(Math.max(1, source.width || 1), Math.max(1, source.height || 1));
-  const octx = output.getContext("2d", { willReadFrequently: true })!;
-  octx.clearRect(0, 0, output.width, output.height);
-  octx.drawImage(source, 0, 0, output.width, output.height);
-  const image = octx.getImageData(0, 0, output.width, output.height);
-  const data = image.data;
-  for (let index = 0; index < data.length; index += 4) {
-    // Prepared mask: R=G=B=255, A=matte → use A as matte value
-    // Display/RGB mask: R=G=B=matte, A=255 → use luma as matte value
-    const fromAlpha = data[index + 3]; // matte if prepared
-    const lumaRaw = 0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2];
-    const fromLuma = Math.round(lumaRaw * (fromAlpha / 255)); // matte if display-format
-    const matte = Math.max(fromAlpha, fromLuma);
-    const v = matte > 0 ? 255 : 0;
-    data[index] = v;
-    data[index + 1] = v;
-    data[index + 2] = v;
-    data[index + 3] = 255;
-  }
-  octx.putImageData(image, 0, 0);
-  return output;
-}
-
 // ── Render functions (need renderer via session) ──
 
 export async function renderDrawNode(node: ComfyNode, tick: number, session: DrawRenderSession): Promise<void> {
@@ -348,11 +315,11 @@ export async function renderDrawNode(node: ComfyNode, tick: number, session: Dra
   // values stored in st.previewZoom/panX/panY — causing a systematic offset between
   // the brush cursor and the painted pixel.  Use the fixed session size instead.
   const renderCanvasSize = session.canvasSize;
-  const upstream = getUpstreamNode(node, 0);
+  const upstream = getUpstreamNode(node, mediaInputIndex(node));
   let baseCanvas: HTMLCanvasElement | null = null;
   let inputSize: { width: number; height: number } | null = null;
   if (upstream) {
-    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, 0), renderCanvasSize);
+    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, mediaInputIndex(node)), renderCanvasSize);
     baseCanvas = rendered.canvas;
     inputSize = resolveNodeIntrinsicMediaSize(upstream, baseCanvas);
   }
@@ -367,12 +334,6 @@ export async function renderDrawNode(node: ComfyNode, tick: number, session: Dra
   setInfo(st, getDrawInfoText(node, previewCanvas.width || 1, previewCanvas.height || 1));
 }
 
-export function setDrawTool(node: ComfyNode, tool: "brush" | "eraser", session: DrawRenderSession): void {
-  setWidgetStringValue(findWidget(node, "tool"), tool);
-  updateDrawToolButtons(node);
-  void renderDrawNode(node, 0, session);
-}
-
 export async function ensureDrawInteractionReady(node: ComfyNode, session: DrawRenderSession): Promise<boolean> {
   const st = ensureState(node);
   if (!st.drawGeometry || !st.drawCanvas) {
@@ -383,11 +344,11 @@ export async function ensureDrawInteractionReady(node: ComfyNode, session: DrawR
 }
 
 export async function renderDrawMaskCanvas(node: ComfyNode, tick: number, session: DrawRenderSession): Promise<any> {
-  const upstream = getUpstreamNode(node, 0);
+  const upstream = getUpstreamNode(node, mediaInputIndex(node));
   let width = clampDrawDimension(widgetNumber(node, "width", 1024));
   let height = clampDrawDimension(widgetNumber(node, "height", 1024));
   if (upstream) {
-    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, 0), getRenderCanvasSize(ensureState(node)));
+    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, mediaInputIndex(node)), getRenderCanvasSize(ensureState(node)));
     if (rendered.canvas) {
       const sourceSize = resolveNodeIntrinsicMediaSize(upstream, rendered.canvas);
       width = Math.max(1, sourceSize.width || rendered.canvas.width || width);

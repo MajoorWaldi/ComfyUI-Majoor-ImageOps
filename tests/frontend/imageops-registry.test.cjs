@@ -11,11 +11,6 @@ test("all manifest nodes are enabled for frontend previews", async () => {
   const expected = manifest.nodes.map((node) => node.className);
   assert.equal(expected.length, 31, "the canonical manifest must contain all 31 ImageOps nodes");
   assert.deepEqual([...classes.IMAGEOPS_CLASSES], expected);
-
-  const custom = manifest.nodes.filter((node) => node.ui === "custom").map((node) => node.className);
-  const native = manifest.nodes.filter((node) => node.ui === "native").map((node) => node.className);
-  assert.deepEqual([...classes.IMAGEOPS_CUSTOM_UI_CLASSES], custom);
-  assert.deepEqual([...classes.IMAGEOPS_NATIVE_UI_CLASSES], native);
 });
 
 test("the previews removed by the vNext regression remain routed", async () => {

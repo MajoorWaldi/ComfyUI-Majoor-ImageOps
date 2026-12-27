@@ -69,7 +69,7 @@ function genericAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.colorCorrect(ctx, canvasSize, node);
+        return ops.colorCorrect(ctx, canvasSize, node);
       }
     },
     {
@@ -82,7 +82,7 @@ function genericAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.levels(ctx, canvasSize, node, { generic: true });
+        ops.levels(ctx, canvasSize, node);
       }
     },
     {
@@ -95,7 +95,7 @@ function genericAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.hueSat(ctx, canvasSize, node, { generic: true });
+        ops.hueSat(ctx, canvasSize, node);
       }
     },
     {
@@ -163,7 +163,7 @@ function genericAdapters() {
       inputs: 1,
       inputIndexes: (node) => defaultImageIndexes(node, 1),
       async apply({ ctx, canvasSize, node }) {
-        ops.blur(ctx, canvasSize, node);
+        return ops.blur(ctx, canvasSize, node);
       }
     },
     {
@@ -193,7 +193,7 @@ function genericAdapters() {
       async apply({ ctx, canvasSize, node, inputs }) {
         if (!inputs[1]) return;
         if (inputs.length >= 3) return ops.composite(ctx, canvasSize, node, inputs);
-        ops.merge(ctx, canvasSize, node, inputs[1], { generic: true });
+        return ops.merge(ctx, canvasSize, node, inputs[1]);
       }
     },
     {
@@ -220,8 +220,7 @@ function genericAdapters() {
       inputIndexes: (node) => defaultImageIndexes(node, 1),
       async apply({ ctx, canvasSize, node, outputSlot }) {
         if (hasWidget(node, "channel")) {
-          ops.channel(ctx, canvasSize, node);
-          return;
+          return ops.channel(ctx, canvasSize, node);
         }
         return ops.channelSplit(ctx, canvasSize, node, outputSlot ?? 0);
       }

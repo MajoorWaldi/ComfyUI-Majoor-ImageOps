@@ -130,7 +130,7 @@ function coreAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.invert(ctx, canvasSize, node);
+        return ops.invert(ctx, canvasSize, node);
       }
     },
     {
@@ -150,7 +150,7 @@ function coreAdapters() {
       },
       inputs: 1,
       async apply({ ctx, canvasSize, node }) {
-        ops.blur(ctx, canvasSize, node);
+        return ops.blur(ctx, canvasSize, node);
       }
     },
     {
@@ -203,7 +203,7 @@ function coreAdapters() {
       inputIndexes: (node) => collectConnectedInputIndexes(node, [["image1", "images_1", "background_image"], ["image2", "images_2", "layer_image", "image_2"], ["layer_mask", "mask"]], [0, 1, 2]),
       async apply({ ctx, canvasSize, node, inputs }) {
         if (inputs[2]) return ops.composite(ctx, canvasSize, node, inputs);
-        if (inputs[1]) ops.merge(ctx, canvasSize, node, inputs[1]);
+        if (inputs[1]) return ops.merge(ctx, canvasSize, node, inputs[1]);
       }
     },
     {
@@ -236,8 +236,7 @@ function coreAdapters() {
       inputs: 1,
       async apply({ ctx, canvasSize, node, outputSlot }) {
         if (className(node) === "ImageExtractChannel") {
-          ops.channel(ctx, canvasSize, node);
-          return;
+          return ops.channel(ctx, canvasSize, node);
         }
         return ops.channelSplit(ctx, canvasSize, node, outputSlot ?? 0);
       }

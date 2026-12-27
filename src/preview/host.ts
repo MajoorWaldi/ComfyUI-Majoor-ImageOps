@@ -1,3 +1,7 @@
+import { dropInterfaceWidgetValues } from "./shared/saved-widgets.js";
+import { hideVideoSurface } from "./shared/video-surface.js";
+import { findPlaybackSource, playbackFrameStamp } from "./shared/video-playback.js";
+import { syncNativeVideoEdit, mediaInputIndex } from "./shared/video-edit.js";
 // @ts-ignore
 import { app } from "../../../scripts/app.js";
 // @ts-ignore
@@ -10,50 +14,45 @@ import type {
     DrawInteractionContext,
     DrawRenderSession,
     NodeInteractionContext,
+    NodeState,
+    ViewerInteractionContext,
 } from "../types.js";
 import { getCompSlots } from "./comp.js";
 import { getPreviewConfig, invalidatePreviewConfig, setPreviewSettingReader } from "./config.js";
-import { initOpsConstants } from "./constants.js";
-import { detectSourceUpstream, findDependents, getInputOriginSlot, getUpstreamNode, getUpstreamNodes, isGraphTooLarge } from "./core/graph.js";
-import { getInputIndexByName, getNativePreviewImage, getNativePreviewImageForTick, getUpstreamVideoFps } from "./core/media.js";
+import { detectSourceUpstream, findDependents, getInputOriginSlot, getUpstreamNode, isGraphTooLarge } from "./core/graph.js";
+import { getInputIndexByName, getNativePreviewImage, getUpstreamVideoFps } from "./core/media.js";
+import { getNodeVideoTiming, storeClipTimings } from "./core/video.js";
 import { buildRenderer } from "./core/renderer.js";
 import { schedule, stopRAF } from "./core/scheduler.js";
-import { attachInteractions as attachJoinInteractionsExt, syncJoinControls } from "./interactions/append.js";
-import { attachInteractions as attachColorCorrectInteractionsExt } from "./interactions/color-correct.js";
-import { attachInteractions as attachCompInteractionsExt } from "./interactions/comp.js";
-import { attachInteractions as attachConstantInteractionsExt } from "./interactions/constant.js";
-import { attachInteractions as attachCornerPinInteractionsExt } from "./interactions/corner-pin.js";
-import { attachInteractions as attachRotoInteractionsExt } from "./interactions/roto.js";
-import { attachInteractions as attachCropInteractionsExt } from "./interactions/crop.js";
-import { attachInteractions as attachDrawInteractionsExt } from "./interactions/draw.js";
-import { attachInteractions as attachGrainInteractionsExt } from "./interactions/grain.js";
-import { attachInteractions as attachPadOutInteractionsExt } from "./interactions/pad-out.js";
-import { attachInteractions as attachPreviewInteractionsExt } from "./interactions/preview.js";
-import { attachInteractions as attachRampInteractionsExt } from "./interactions/ramp.js";
-import { attachInteractions as attachTextInteractionsExt } from "./interactions/text.js";
-import { ensureJoinInputs, getJoinPreviewFrameCount, getJoinSlots, getPreviewNodeFrameCount, hideJoinWidgets, isNode as isJoinNode } from "./nodes/append.js";
-import { hideColorCorrectWidgets, isNode as isColorCorrectNode, syncColorCorrectWidgets } from "./nodes/color-correct.js";
+import { attachInteractions as attachAppendInteractions, drawTimeline as drawAppendTimeline, syncAppendPanel } from "./interactions/append.js";
+import { attachInteractions as attachColorCorrectInteractions } from "./interactions/color-correct.js";
+import { attachCompControls, attachInteractions as attachCompInteractions } from "./interactions/comp.js";
+import { attachInteractions as attachCornerPinInteractions } from "./interactions/corner-pin.js";
+import { attachInteractions as attachCropInteractions } from "./interactions/crop.js";
+import { attachDrawControls, attachInteractions as attachDrawInteractions, onDrawWidgetChanged } from "./interactions/draw.js";
+import { attachInteractions as attachFrameRangeInteractions, drawTimeline as drawFrameRangeTimeline, syncFrameRangePanel } from "./interactions/frame-range.js";
+import { attachInteractions as attachPadOutInteractions } from "./interactions/pad-out.js";
+import { attachInteractions as attachRampInteractions } from "./interactions/ramp.js";
+import { attachInteractions as attachRotoInteractions } from "./interactions/roto.js";
+import { attachInteractions as attachTextInteractions } from "./interactions/text.js";
+import { getInfoText as getAppendInfoText, isNode as isAppendNode } from "./nodes/append.js";
+import { syncColorCorrectWidgets } from "./nodes/color-correct.js";
 import {
     compCanvasToOutputPoint,
     ensureCompState,
     getCompHit,
     getCompInfoText,
-    hideCompWidgets,
     isNode as isCompNode,
-    setDarkColorInputState,
-    syncCompWidgets,
-    syncDarkColorInputUI,
     updateCompControls,
     updateSelectedCompLayer,
     writeCompLayerCorners,
 } from "./nodes/comp.js";
-import { getConstantInfoText, hideConstantWidgets, isNode as isConstantNode, syncConstantWidgets } from "./nodes/constant.js";
+import { getConstantInfoText, isNode as isConstantNode, syncConstantWidgets } from "./nodes/constant.js";
 import { getCornerPinInfoText, isNode as isCornerPinNode } from "./nodes/corner-pin.js";
-import { getRotoInfoText, getRotoState, hideRotoWidgets, isNode as isRotoNode, syncRotoControls } from "./nodes/roto.js";
-import { getCropInfoText, hideCropGeometryWidgets, isNode as isCropNode, setCropOutputDimensions, syncCropWidgets } from "./nodes/crop.js";
+import { getRotoInfoText, getRotoState, isNode as isRotoNode, syncRotoControls } from "./nodes/roto.js";
+import { getCropInfoText, isNode as isCropNode, setCropOutputDimensions, syncCropWidgets } from "./nodes/crop.js";
 import {
     cloneCanvas,
-    deriveMaskCanvasFromCanvas,
     drawPointerDynamics,
     ensureDrawCanvasSize,
     ensureDrawInteractionReady,
@@ -61,213 +60,50 @@ import {
     popDrawUndoSnapshot,
     pushDrawUndoSnapshot,
     renderDrawNode,
-    renderMaskCanvasFromNode,
     renderMaskInputForComp,
     restoreCanvas,
-    setDrawBrushSize,
-    setDrawTool
+    setDrawBrushSize
 } from "./nodes/draw-renderer.js";
-import { hideDrawWidgets, isNode as isDrawNode, syncDrawWidgets, updateDrawOverlayWidget } from "./nodes/draw.js";
-import { attachFrameSelectorControls, getFrameSelectorOutputCount, getUpstreamFps as getFrameSelectorUpstreamFps, hideFrameSelectorWidgets, isNode as isFrameSelectorNode, syncFrameSelectorWidgets } from "./nodes/frame-range.js";
-import { getGrainInfoText, hideGrainWidgets, isNode as isGrainNode, syncGrainWidgets } from "./nodes/grain.js";
-import { attachKeyerControls, hideKeyerWidgets, isNode as isKeyerNode, syncKeyerWidgets } from "./nodes/keyer.js";
-import { applyPadOutTargetFormat, attachPadOutControls, getPadOutInfoText, hidePadOutWidgets, hydratePadOutTargetFormat, isNode as isPadOutNode, syncPadOutControls } from "./nodes/pad-out.js";
-import { hidePreviewWidgets, isNode as isPreviewNode, syncPreviewWidgets } from "./nodes/preview.js";
-import { getRampInfoText, hideRampWidgets, isNode as isRampNode, syncRampWidgets } from "./nodes/ramp.js";
-import { getTextInfoText, hideTextWidgets, isNode as isTextNode, syncTextWidgets } from "./nodes/text.js";
-import { hideTransformWidgets, isNode as isTransformNode } from "./nodes/transform.js";
-import { resolveNodeStreamPreview } from "./nodestream.js";
+import { isNode as isDrawNode, syncDrawWidgets, updateDrawOverlayWidget } from "./nodes/draw.js";
+import { getInfoText as getFrameRangeInfoText, isNode as isFrameRangeNode } from "./nodes/frame-range.js";
+import { attachGrainControls, getGrainInfoText, isNode as isGrainNode, syncGrainWidgets } from "./nodes/grain.js";
+import { attachCropStitchControls, getCropStitchInfoText, isNode as isCropStitchNode, stitchView, storeStitchRun, syncCropStitchWidgets } from "./nodes/crop-stitch.js";
+import { attachKeyerControls, syncKeyerWidgets } from "./nodes/keyer.js";
+import { applyPadOutTargetFormat, attachPadOutControls, getPadOutInfoText, hydratePadOutTargetFormat, isNode as isPadOutNode, syncPadOutWidgets } from "./nodes/pad-out.js";
+import { attachInteractions as attachPreviewInteractions } from "./interactions/preview.js";
+import { attachPreviewControls, getPreviewInfoText, isContactSheet, isNode as isPreviewNode, storeViewRun, syncPreviewWidgets, viewRun } from "./nodes/preview.js";
+import { contactSheet, viewedOf } from "./ops/viewer.js";
+import { loadRunPictures } from "./shared/run-pictures.js";
+import { getRampInfoText, isNode as isRampNode } from "./nodes/ramp.js";
+import { getTextInfoText, isNode as isTextNode } from "./nodes/text.js";
 import { renderCompPreview } from "./ops.js";
 import { attachProgressBus } from "./progress.js";
 import { buildAdapterRegistry } from "./registry.js";
 import { buildPreviewSettings } from "./settings.js";
-import { getProceduralFrameCount, getProceduralPlaybackFps, hasProceduralAnimation } from "./shared/animation.js";
-import { blit, blitCompare, tryRenderNativePreview } from "./shared/bounds.js";
+import { findUpstreamProceduralNode, getProceduralFrameCount, getProceduralPlaybackFps, hasProceduralAnimation } from "./shared/animation.js";
+import { blit, tryRenderNativePreview } from "./shared/bounds.js";
 import { markCanvasDirty } from "./shared/canvas.js";
-import { isImageOpsClass } from "./shared/classes.js";
+import { isImageOpsClass, resolveImageOpsClassName } from "./shared/classes.js";
 import { noteFrame } from "./shared/fps-monitor.js";
 import { attachPreviewNavigation } from "./shared/navigation.js";
 import { ensurePreviewWidget } from "./shared/preview-widget.js";
+import { animationTime, attachPlayback, holdPlayback, isPlaying, movingTimeline, seekPlayback, syncPlayback, trackPointer } from "./shared/playback.js";
+import { isTimelineNode, timelineFrame } from "./shared/timeline-clock.js";
 import { buildPreviewRenderKey, ensureState, getRenderCanvasSize, markPreviewInteraction, setInfo } from "./shared/state.js";
-import { deduplicateColorWidgets, findWidget, resetNodeWidgetsToDefaults, setWidgetStringValue, widgetNumber, widgetString } from "./shared/widgets.js";
-import { disposeMediaState, resolveNodeIntrinsicMediaSize } from "./source.js";
+import { addControl, fitNodeHeight, resetNodeWidgetsToDefaults, setControl, showWidgets, widgetNumber, widgetString } from "./shared/widgets.js";
+import { disposeMediaState, proxyScale, resolveNodeIntrinsicMediaSize } from "./source.js";
 
 console.info("[ImageOps] LivePreview v6 loaded");
 
+const SHEET_FRAMES = 16;
+const SHEET_CELL = 320;
 const EXT_NAME = "ImageOps.LivePreview.v6";
 let extensionRegistered = false;
-
-function getNodeInputDefault(nodeData: any, inputName: string): unknown {
-  const entry = nodeData?.input?.required?.[inputName] ?? nodeData?.input?.optional?.[inputName];
-  if (!Array.isArray(entry)) return undefined;
-  const options = entry[1];
-  return options && typeof options === "object" ? options.default : undefined;
-}
-
-function hydrateKeyerDefaults(node: ComfyNode, nodeData: any): void {
-  if (!isKeyerNode(node)) return;
-  const keyColorWidget = findWidget(node, "key_color");
-  if (!keyColorWidget) return;
-
-  const defaultKeyColor = getNodeInputDefault(nodeData, "key_color");
-  if (typeof defaultKeyColor !== "string" || !defaultKeyColor) return;
-
-  // ComfyUI's hidden COLOR widget initializes to black even when the backend
-  // schema default is different. Hydrate the backend default before the custom
-  // preview sync reads the hidden widget.
-  if (String(keyColorWidget.value ?? "").toLowerCase() === "#000000" && defaultKeyColor.toLowerCase() !== "#000000") {
-    setWidgetStringValue(keyColorWidget, defaultKeyColor);
-  }
-}
 
 export function registerImageOpsLivePreview(): void {
   if (extensionRegistered) return;
   extensionRegistered = true;
 
-  if (typeof document !== "undefined" && !document.getElementById("comfyui-imageops-styles")) {
-    const style = document.createElement("style");
-    style.id = "comfyui-imageops-styles";
-    style.textContent = `
-      /* Scrollbars in custom UI panel */
-      .imageops-root ::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
-      }
-      .imageops-root ::-webkit-scrollbar-thumb {
-        background: #444;
-        border-radius: 3px;
-      }
-      .imageops-root ::-webkit-scrollbar-track {
-        background: rgba(0, 0, 0, 0.1);
-      }
-
-      /* Fields & Inputs */
-      .imageops-root .comfy-input {
-        font-family: var(--comfy-font-sans, Inter, sans-serif);
-        font-size: 11px !important;
-        border-radius: 4px !important;
-        border: 1px solid #3f3f3f !important;
-        background: #1c1c1c !important;
-        color: #fff !important;
-        padding: 4px 6px !important;
-        box-sizing: border-box !important;
-        transition: border-color 0.15s ease, box-shadow 0.15s ease;
-      }
-      .imageops-root .comfy-input:focus {
-        border-color: #555 !important;
-        outline: none !important;
-        box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.05);
-      }
-
-      /* Buttons */
-      .imageops-root .comfy-btn {
-        font-family: var(--comfy-font-sans, Inter, sans-serif);
-        font-size: 11px !important;
-        border-radius: 4px !important;
-        border: 1px solid #3f3f3f !important;
-        background: #2b2b2b !important;
-        color: #ccc !important;
-        padding: 4px 8px !important;
-        cursor: pointer !important;
-        line-height: 1.2 !important;
-        transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
-        user-select: none;
-      }
-      .imageops-root .comfy-btn:hover {
-        background: #3e3e3e !important;
-        color: #fff !important;
-        border-color: #555 !important;
-      }
-      .imageops-root .comfy-btn:active {
-        background: #1c1c1c !important;
-        color: #aaa !important;
-      }
-      .imageops-root .comfy-btn.active {
-        background: #444 !important;
-        color: #fff !important;
-        border-color: #666 !important;
-        font-weight: 500;
-      }
-
-      /* Range/Slider Input */
-      .imageops-root .comfy-slider {
-        -webkit-appearance: none;
-        appearance: none;
-        width: 100%;
-        height: 6px;
-        background: #151515 !important;
-        border: 1px solid #2e2e2e !important;
-        border-radius: 3px !important;
-        outline: none !important;
-        margin: 6px 0 !important;
-        cursor: ew-resize !important;
-        transition: border-color 0.15s ease;
-      }
-      .imageops-root .comfy-slider:hover {
-        border-color: #3f3f3f !important;
-      }
-
-      /* WebKit Slider Thumb (Chrome, Safari, Edge) */
-      .imageops-root .comfy-slider::-webkit-slider-thumb {
-        -webkit-appearance: none;
-        appearance: none;
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-        background: #ccc;
-        border: 1px solid #444;
-        cursor: ew-resize;
-        transition: background-color 0.15s ease, transform 0.1s ease;
-      }
-      .imageops-root .comfy-slider::-webkit-slider-thumb:hover {
-        background: #fff;
-        transform: scale(1.15);
-      }
-      .imageops-root .comfy-slider::-webkit-slider-thumb:active {
-        background: #aaa;
-      }
-
-      /* Firefox Slider Thumb */
-      .imageops-root .comfy-slider::-moz-range-thumb {
-        width: 12px;
-        height: 12px;
-        border-radius: 50%;
-        background: #ccc;
-        border: 1px solid #444;
-        cursor: ew-resize;
-        transition: background-color 0.15s ease, transform 0.1s ease;
-      }
-      .imageops-root .comfy-slider::-moz-range-thumb:hover {
-        background: #fff;
-        transform: scale(1.15);
-      }
-
-      /* Details Panel (Collapsible Panel) */
-      .imageops-root .comfy-details {
-        margin-top: 8px !important;
-        background: rgba(255, 255, 255, 0.02) !important;
-        border: 1px solid #333333 !important;
-        border-radius: 4px !important;
-        padding: 4px 8px 8px !important;
-        font-family: var(--comfy-font-sans, Inter, sans-serif);
-      }
-      .imageops-root .comfy-details summary {
-        cursor: pointer;
-        font-size: 11px;
-        font-weight: 600;
-        opacity: 0.85;
-        padding: 6px 0;
-        user-select: none;
-        color: #fff;
-      }
-      .imageops-root .comfy-details summary:hover {
-        opacity: 1;
-      }
-    `;
-    document.head.appendChild(style);
-  }
-
-  initOpsConstants();
   const cfg = getPreviewConfig();
   const canvasSize = cfg.canvasSize;
   const registry = buildAdapterRegistry();
@@ -282,14 +118,16 @@ export function registerImageOpsLivePreview(): void {
       refreshDependents(node) { refreshDependents(node); },
       refreshPreviewOnly(node, delayMs = 0) {
         const st = ensureState(node);
-        st.nativeDirty = true;
+        requestRender(st);
         markPreviewInteraction(node);
         markCanvasDirty();
-        schedule(node, () => renderNode(node, 0), delayMs);
+        // A running loop draws the frame it is on.
+        if (!st.rafId) schedule(node, () => renderNode(node, 0), delayMs);
       },
       refreshNode(node) {
         const st = ensureState(node);
-      st.nativeDirty = true;
+      holdPlayback(node);
+      requestRender(st);
       markPreviewInteraction(node);
       markCanvasDirty();
       schedule(node, () => {
@@ -304,68 +142,19 @@ export function registerImageOpsLivePreview(): void {
     setCropOutputDimensions,
   };
 
-  function bindDefaultResetButton(node: ComfyNode): void {
-    const st = ensureState(node) as any;
-    const button = st.nodeResetButton as HTMLButtonElement | null | undefined;
-    if (!button || st.nodeResetHooked) return;
-    st.nodeResetHooked = true;
-
-    button.addEventListener("click", (event: MouseEvent) => {
-      event.preventDefault();
-      resetNodeWidgetsToDefaults(node);
-
-      if (isPreviewNode(node)) {
-        syncPreviewWidgets(node);
-      }
-      if (isConstantNode(node)) {
-        syncConstantWidgets(node);
-      }
-      if (isGrainNode(node)) {
-        syncGrainWidgets(node);
-      }
-      if (isTextNode(node)) {
-        syncTextWidgets(node);
-      }
-      if (isRampNode(node)) {
-        st.rampDrag = null;
-        syncRampWidgets(node);
-      }
-      if (isFrameSelectorNode(node)) {
-        st.frameSelectorSourceCount = 0;
-        syncFrameSelectorWidgets(node);
-      }
-      if (isKeyerNode(node)) {
-        st.keyerPicking = false;
-        syncKeyerWidgets(node);
-      }
-      if (isPadOutNode(node)) {
-        (st as any).padOutRatioHydrated = false;
-        hydratePadOutTargetFormat(node);
-        syncPadOutControls(node);
-      }
-      if (isDrawNode(node)) {
-        st.drawStroke = null;
-        st.drawHover = null;
-        st.drawCanvas = null;
-        st.drawBaseCanvas = null;
-        st.drawUndoStack = [];
-        st.drawOverlayKey = null;
-        syncDrawWidgets(node);
-      }
-      if (isCornerPinNode(node) || isPadOutNode(node) || isRampNode(node)) {
-        if (st.canvas) st.canvas.style.cursor = "default";
-      }
-
+  const viewerCtx: ViewerInteractionContext = {
+    ...nodeCtx,
+    seekFrame(node, frame) {
+      seekPlayback(node, frame, tickRate(node));
       nodeCtx.refreshNode(node);
-    });
-  }
+    },
+  };
 
   const drawCtx: DrawInteractionContext = {
     ...nodeCtx,
     markPreviewInteraction,
     renderDrawNode: (node, tick) => renderDrawNode(node, tick, session),
     ensureDrawCanvasSize,
-    setDrawTool: (node, tool) => setDrawTool(node, tool, session),
     cloneCanvas,
     restoreCanvas,
     pushDrawUndoSnapshot,
@@ -375,9 +164,6 @@ export function registerImageOpsLivePreview(): void {
     drawPointerDynamics,
     setDrawBrushSize,
     updateDrawOverlayWidget,
-    syncDrawWidgets,
-    syncDarkColorInputUI,
-    setDarkColorInputState,
   };
 
   const compCtx: CompInteractionContext = {
@@ -391,274 +177,155 @@ export function registerImageOpsLivePreview(): void {
     writeCompLayerCorners,
   };
 
-  async function ensurePreviewImageReady(image: HTMLImageElement | null | undefined): Promise<HTMLImageElement | null> {
-    if (!(image instanceof HTMLImageElement)) return null;
-    if ((!image.complete || image.naturalWidth <= 0 || image.naturalHeight <= 0) && image.decode) {
-      try {
-        await image.decode();
-      } catch {
-        // Ignore decode failures and fall back to runtime dimensions below.
-      }
-    }
-    if (!image.complete || image.naturalWidth <= 0 || image.naturalHeight <= 0) return null;
-    return image;
+  type NodeControls = {
+    /** Add the native controls and canvas handles. Runs again after a workflow is loaded. */
+    attach?: (node: ComfyNode) => void;
+    /** Refresh the controls and their visibility. */
+    sync?: (node: ComfyNode, changedName?: string) => void;
+    /** Clear the state that lives outside the widgets when Reset is pressed. */
+    reset?: (node: ComfyNode) => void;
+  };
+
+  const syncFillColor = (node: ComfyNode): void => {
+    showWidgets(node, { fill_color: widgetString(node, "fill_mode", "transparent") === "color" });
+  };
+
+  const nodeControls: Record<string, NodeControls> = {
+    ImageOpsAppend: {
+      attach: (node) => attachAppendInteractions(node, nodeCtx),
+      sync: (node) => syncAppendPanel(node),
+      reset: (node) => {
+        const st = ensureState(node);
+        st.clock = undefined;
+        st.selectedClip = 0;
+      },
+    },
+    ImageOpsColorAjust: {
+      attach: (node) => attachColorCorrectInteractions(node, nodeCtx),
+      sync: (node) => syncColorCorrectWidgets(node),
+      reset: (node) => { ensureState(node).colorActiveZone = "global"; },
+    },
+    ImageOpsComp: {
+      attach: (node) => {
+        attachCompControls(node, compCtx);
+        attachCompInteractions(node, compCtx);
+      },
+      sync: (node) => {
+        ensureCompState(node);
+        updateCompControls(node);
+      },
+      reset: (node) => { ensureState(node).compSelectedSlot = null; },
+    },
+    ImageOpsConstant: { sync: (node, changedName) => syncConstantWidgets(node, changedName) },
+    ImageOpsCameraShake: { sync: syncFillColor },
+    ImageOpsCornerPin: { attach: (node) => attachCornerPinInteractions(node, nodeCtx), sync: syncFillColor },
+    ImageOpsCrop: {
+      attach: (node) => attachCropInteractions(node, cropCtx),
+      sync: (node, changedName) => syncCropWidgets(node, changedName),
+      reset: (node) => {
+        const st = ensureState(node);
+        st.cropAspectRatio = null;
+        st.cropDrag = null;
+      },
+    },
+    ImageOpsCropStitch: { attach: (node) => attachCropStitchControls(node, nodeCtx), sync: syncCropStitchWidgets },
+    ImageOpsDraw: {
+      attach: (node) => {
+        attachDrawControls(node, drawCtx);
+        attachDrawInteractions(node, drawCtx);
+      },
+      sync: (node, changedName) => changedName ? onDrawWidgetChanged(node, drawCtx, changedName) : syncDrawWidgets(node),
+      reset: (node) => {
+        const st = ensureState(node);
+        st.drawStroke = null;
+        st.drawHover = null;
+        st.drawCanvas = null;
+        st.drawBaseCanvas = null;
+        st.drawUndoStack = [];
+        st.drawOverlayKey = null;
+      },
+    },
+    ImageOpsFrameRange: {
+      attach: (node) => attachFrameRangeInteractions(node, nodeCtx),
+      sync: (node) => {
+        syncNativeVideoEdit(node);
+        syncFrameRangePanel(node);
+      },
+      reset: (node) => { ensureState(node).clock = undefined; },
+    },
+    ImageOpsGrain: { attach: attachGrainControls, sync: (node) => syncGrainWidgets(node) },
+    ImageOpsKeyer: {
+      attach: (node) => attachKeyerControls(node, nodeCtx),
+      sync: (node) => syncKeyerWidgets(node),
+      reset: (node) => { ensureState(node).keyerPicking = false; },
+    },
+    ImageOpsPadOut: {
+      attach: (node) => {
+        attachPadOutControls(node, nodeCtx);
+        (ensureState(node) as any).padOutRatioHydrated = false;
+        hydratePadOutTargetFormat(node);
+        attachPadOutInteractions(node, nodeCtx);
+      },
+      sync: (node, changedName) => {
+        if (changedName === "target_format") applyPadOutTargetFormat(node, widgetString(node, "target_format", "custom"));
+        syncPadOutWidgets(node);
+      },
+    },
+    ImageOpsPreview: {
+      attach: (node) => {
+        attachPreviewControls(node, viewerCtx);
+        attachPreviewInteractions(node, viewerCtx);
+      },
+      sync: syncPreviewWidgets,
+    },
+    ImageOpsRamp: {
+      attach: (node) => attachRampInteractions(node, nodeCtx),
+      reset: (node) => { ensureState(node).rampDrag = null; },
+    },
+    ImageOpsRoto: { attach: (node) => attachRotoInteractions(node, nodeCtx), sync: (node) => syncRotoControls(node) },
+    ImageOpsSpherize: {
+      sync: (node) => {
+        const mode = widgetString(node, "mode", "spherize");
+        const lens = mode === "lens";
+        const panorama = mode === "latlong" || mode === "unlatlong";
+        const custom = widgetString(node, "size_mode", "from_input") !== "from_input";
+        showWidgets(node, { strength: !lens, k1: lens, k2: lens, yaw: panorama, pitch: panorama, width: custom, height: custom });
+      },
+    },
+    ImageOpsText: { attach: (node) => attachTextInteractions(node, nodeCtx) },
+    ImageOpsTransform: { sync: syncFillColor },
+  };
+
+  /** Clip of the last run a Preview plays when the browser cannot compute its input. */
+  function runClip(node: ComfyNode): { count: number; fps: number } | null {
+    if (!isPreviewNode(node)) return null;
+    const run = viewRun(node);
+    const input = ["image", "mask"].map((name) => getInputIndexByName(node, name)).find((index) => index >= 0 && getUpstreamNode(node, index));
+    return run && input != null && !renderer.isLive(getUpstreamNode(node, input)) ? { count: run.a.count, fps: run.fps } : null;
   }
 
-  async function buildPreviewStripCanvas(frames: readonly { source: CanvasImageSource; width: number; height: number }[], renderCanvasSize: number): Promise<HTMLCanvasElement | null> {
-    if (!frames.length) return null;
-    if (frames.length === 1) {
-      const single = document.createElement("canvas");
-      single.width = Math.max(1, Math.round(frames[0].width));
-      single.height = Math.max(1, Math.round(frames[0].height));
-      const singleCtx = single.getContext("2d", { willReadFrequently: true });
-      if (!singleCtx) return null;
-      singleCtx.drawImage(frames[0].source, 0, 0, single.width, single.height);
-      return single;
-    }
-
-    const gap = Math.max(4, Math.round(renderCanvasSize * 0.012));
-    const maxColumns = 4;
-    const columns = Math.max(2, Math.min(maxColumns, Math.ceil(Math.sqrt(frames.length))));
-    const rows = Math.max(1, Math.ceil(frames.length / columns));
-    const avgAspect = frames.reduce((sum, frame) => sum + (frame.width / Math.max(1, frame.height)), 0) / Math.max(1, frames.length);
-    const clampedAspect = Math.max(0.9, Math.min(1.8, avgAspect));
-    const cellHeight = Math.max(80, Math.min(164, Math.round(renderCanvasSize * 0.24)));
-    const cellWidth = Math.max(96, Math.round(cellHeight * clampedAspect));
-    const totalWidth = columns * cellWidth + (columns - 1) * gap;
-    const totalHeight = rows * cellHeight + (rows - 1) * gap;
-
-    const strip = document.createElement("canvas");
-    strip.width = totalWidth;
-    strip.height = totalHeight;
-    const stripCtx = strip.getContext("2d", { willReadFrequently: true });
-    if (!stripCtx) return null;
-    stripCtx.fillStyle = "#000";
-    stripCtx.fillRect(0, 0, strip.width, strip.height);
-    stripCtx.imageSmoothingEnabled = true;
-
-    for (let index = 0; index < frames.length; index++) {
-      const frame = frames[index];
-      const col = index % columns;
-      const row = Math.floor(index / columns);
-      const cellX = col * (cellWidth + gap);
-      const cellY = row * (cellHeight + gap);
-      const scale = Math.min(cellWidth / Math.max(1, frame.width), cellHeight / Math.max(1, frame.height));
-      const drawWidth = Math.max(1, Math.round(frame.width * scale));
-      const drawHeight = Math.max(1, Math.round(frame.height * scale));
-      const drawX = cellX + Math.floor((cellWidth - drawWidth) / 2);
-      const drawY = cellY + Math.floor((cellHeight - drawHeight) / 2);
-
-      stripCtx.fillStyle = "rgba(255,255,255,0.035)";
-      stripCtx.fillRect(cellX, cellY, cellWidth, cellHeight);
-      stripCtx.strokeStyle = "rgba(255,255,255,0.10)";
-      stripCtx.lineWidth = 1;
-      stripCtx.strokeRect(cellX + 0.5, cellY + 0.5, cellWidth - 1, cellHeight - 1);
-      stripCtx.drawImage(frame.source, drawX, drawY, drawWidth, drawHeight);
-    }
-    return strip;
+  /** Rate at which the loop counts the frames of a preview that follows no timeline. */
+  function tickRate(node: ComfyNode): number {
+    const procedural = hasProceduralAnimation(node) ? node : findUpstreamProceduralNode(node);
+    if (procedural) return getProceduralPlaybackFps(procedural) ?? 12;
+    return getUpstreamVideoFps(node, mediaInputIndex(node)) || runClip(node)?.fps || 24;
   }
 
-  async function collectPreviewStripFramesFromImages(images: readonly HTMLImageElement[]): Promise<{ source: CanvasImageSource; width: number; height: number }[]> {
-    const frames: { source: CanvasImageSource; width: number; height: number }[] = [];
-    for (const image of images) {
-      const decoded = await ensurePreviewImageReady(image);
-      if (!decoded) continue;
-      frames.push({
-        source: decoded,
-        width: decoded.naturalWidth,
-        height: decoded.naturalHeight,
-      });
+  /** The view of each frame a contact sheet holds, spread like frames_to_save in nodes/preview.py. */
+  async function renderContactSheet(node: ComfyNode, first: HTMLCanvasElement): Promise<HTMLCanvasElement> {
+    const { frameCount } = getPreviewFrameIndex(node, 0);
+    const kept = Math.min(frameCount, SHEET_FRAMES);
+    if (kept <= 1) return first;
+    const frames: HTMLCanvasElement[] = [];
+    for (let i = 0; i < kept; i++) {
+      const { canvas } = await renderer.render(node, Math.floor(i * frameCount / kept), null, SHEET_CELL, true);
+      if (canvas) frames.push(cloneCanvas(canvas)!);
     }
-    return frames;
-  }
-
-  function frameSelectorOutputCount(node: ComfyNode): number {
-    return Math.max(0, getFrameSelectorOutputCount(node));
-  }
-
-  async function collectPreviewStripFramesFromRenderer(upstreamNode: ComfyNode | null, outputSlot: number | null, renderCanvasSize: number): Promise<{ frames: { source: CanvasImageSource; width: number; height: number }[]; frameCount: number }> {
-    if (!upstreamNode || String(upstreamNode.comfyClass ?? "") !== "ImageOpsFrameRange") {
-      return { frames: [], frameCount: 0 };
-    }
-    const totalFrames = frameSelectorOutputCount(upstreamNode);
-    if (totalFrames <= 0) return { frames: [], frameCount: 0 };
-
-    const thumbCanvasSize = Math.max(128, Math.min(256, renderCanvasSize));
-  const sampleCount = Math.max(1, totalFrames);
-    const frames: { source: CanvasImageSource; width: number; height: number }[] = [];
-
-    for (let index = 0; index < sampleCount; index++) {
-      const sampleTick = sampleCount === 1 ? 0 : Math.round((index * Math.max(0, totalFrames - 1)) / Math.max(1, sampleCount - 1));
-      const rendered = await renderer.render(upstreamNode, sampleTick, outputSlot, thumbCanvasSize);
-      const canvas = rendered.canvas;
-      if (!canvas || canvas.width <= 0 || canvas.height <= 0) continue;
-      frames.push({
-        source: canvas,
-        width: canvas.width,
-        height: canvas.height,
-      });
-    }
-
-    return { frames, frameCount: totalFrames };
-  }
-
-  function isFrameSelectorFrozen(node: ComfyNode | null): boolean {
-    if (!node || String(node.comfyClass ?? "") !== "ImageOpsFrameRange") return false;
-    const frameHold = !!(node.widgets ?? []).find((widget) => widget?.name === "frame_hold")?.value;
-    const repeat = !!(node.widgets ?? []).find((widget) => widget?.name === "repeat")?.value;
-    const repeatMode = String((node.widgets ?? []).find((widget) => widget?.name === "repeat_mode")?.value ?? "").toLowerCase();
-    return frameHold || (repeat && repeatMode === "freeze");
-  }
-
-  function findFrozenFrameSelectorUpstream(node: ComfyNode): ComfyNode | null {
-    const seen = new Set<number>();
-    const queue: ComfyNode[] = [...getUpstreamNodes(node)];
-    while (queue.length) {
-      const cur = queue.shift()!;
-      if (!cur || seen.has(cur.id)) continue;
-      seen.add(cur.id);
-      if (isFrameSelectorFrozen(cur)) return cur;
-      queue.push(...getUpstreamNodes(cur));
-    }
-    return null;
-  }
-
-  async function resolvePreviewStripCanvas(node: ComfyNode, upstreamNode: ComfyNode | null, renderCanvasSize: number): Promise<{ canvas: HTMLCanvasElement; source: "native" | "upstream"; frameCount: number } | null> {
-    const ownImages = (node.imgs ?? []).filter((image): image is HTMLImageElement => image instanceof HTMLImageElement);
-    if (ownImages.length === 1) {
-      const readyOwn = await ensurePreviewImageReady(ownImages[0]);
-      if (readyOwn) {
-        const strip = document.createElement("canvas");
-        strip.width = Math.max(1, readyOwn.naturalWidth);
-        strip.height = Math.max(1, readyOwn.naturalHeight);
-        const stripCtx = strip.getContext("2d", { willReadFrequently: true });
-        if (stripCtx) {
-          stripCtx.drawImage(readyOwn, 0, 0, strip.width, strip.height);
-          return { canvas: strip, source: "native", frameCount: 1 };
-        }
-      }
-    }
-
-    const upstreamImages = (upstreamNode?.imgs ?? []).filter((image): image is HTMLImageElement => image instanceof HTMLImageElement);
-    const upstreamFrames = await collectPreviewStripFramesFromImages(upstreamImages);
-    if (upstreamFrames.length > 0) {
-      const strip = await buildPreviewStripCanvas(upstreamFrames, renderCanvasSize);
-      if (strip) return { canvas: strip, source: "upstream", frameCount: upstreamImages.length };
-    }
-
-    const renderedStrip = await collectPreviewStripFramesFromRenderer(upstreamNode, 0, renderCanvasSize);
-    if (renderedStrip.frames.length > 0) {
-      const strip = await buildPreviewStripCanvas(renderedStrip.frames, renderCanvasSize);
-      if (strip) return { canvas: strip, source: "upstream", frameCount: renderedStrip.frameCount };
-    }
-
-    return null;
-  }
-
-  async function renderPreviewBridgeNode(node: ComfyNode, tick: number): Promise<void> {
-    const st = ensurePreviewWidget(node, progress, canvasSize);
-    if (!st) return;
-    const renderCanvasSize = getRenderCanvasSize(st);
-
-    const imageIndex = getInputIndexByName(node, "image");
-    const maskIndex = getInputIndexByName(node, "mask");
-    const previewTarget = widgetString(node, "preview_target", "auto").toLowerCase();
-    const mode = widgetString(node, "mode", "images").toLowerCase();
-
-    let imageCanvas: HTMLCanvasElement | null = null;
-    let maskCanvas: HTMLCanvasElement | null = null;
-    let imageFromNodeStream = false;
-    let maskFromNodeStream = false;
-    let imageUpstreamNode: ComfyNode | null = null;
-    let maskUpstreamNode: ComfyNode | null = null;
-
-    if (imageIndex >= 0) {
-      const imageUpstream = getUpstreamNode(node, imageIndex);
-      imageUpstreamNode = imageUpstream;
-      if (imageUpstream) {
-        const rendered = await renderer.render(imageUpstream, tick, getInputOriginSlot(node, imageIndex), renderCanvasSize);
-        imageCanvas = rendered.canvas;
-        if (!imageCanvas) {
-          const nodeStream = await resolveNodeStreamPreview(imageUpstream, renderCanvasSize);
-          imageCanvas = nodeStream?.canvas ?? null;
-          imageFromNodeStream = !!imageCanvas;
-        }
-      }
-    }
-    if (maskIndex >= 0) {
-      const maskUpstream = getUpstreamNode(node, maskIndex);
-      maskUpstreamNode = maskUpstream;
-      if (maskUpstream) {
-        const maskOutputSlot = getInputOriginSlot(node, maskIndex, 1);
-        const directMask = await renderMaskCanvasFromNode(maskUpstream, tick, session, maskOutputSlot);
-        maskCanvas = directMask ? deriveMaskCanvasFromCanvas(directMask) : null;
-        if (!maskCanvas) {
-          const nodeStream = await resolveNodeStreamPreview(maskUpstream, renderCanvasSize);
-          if (nodeStream?.canvas) {
-            maskCanvas = deriveMaskCanvasFromCanvas(nodeStream.canvas);
-            maskFromNodeStream = true;
-          }
-        }
-      }
-    }
-
-    const chosen = previewTarget === "mask"
-      ? (maskCanvas ?? imageCanvas)
-      : previewTarget === "image"
-        ? (imageCanvas ?? maskCanvas)
-        : (imageCanvas ?? maskCanvas);
-    const chosenTarget = previewTarget === "mask" || (!imageCanvas && maskCanvas) ? "mask" : "image";
-
-    if (mode === "strip") {
-      const stripSourceNode = chosenTarget === "mask" ? maskUpstreamNode : imageUpstreamNode;
-      const strip = await resolvePreviewStripCanvas(node, stripSourceNode, renderCanvasSize);
-      if (strip?.canvas) {
-        blit(node, st, strip.canvas, renderCanvasSize, strip.canvas.width, strip.canvas.height);
-        syncPreviewWidgets(node);
-        setInfo(
-          st,
-          strip.source === "native"
-            ? "Preview bridge (batch)"
-            : `Preview bridge (batch, ${strip.frameCount}f)`,
-        );
-        return;
-      }
-    }
-
-    if (!chosen) {
-      setInfo(st, "Preview bridge: connect image or mask");
-      return;
-    }
-
-    const chosenUpstream = chosenTarget === "mask" ? maskUpstreamNode : imageUpstreamNode;
-    const chosenSource = chosenUpstream ? detectSourceUpstream(chosenUpstream) : null;
-    const chosenSize = chosenUpstream ? resolveNodeIntrinsicMediaSize(chosenUpstream, chosen) : { width: chosen.width || 1, height: chosen.height || 1 };
-    blit(node, st, chosen, renderCanvasSize, chosenSize.width, chosenSize.height);
-    syncPreviewWidgets(node);
-    if (previewTarget === "mask" || (!imageCanvas && maskCanvas)) {
-      setInfo(st, maskFromNodeStream ? "Preview bridge (mask, nodestream)" : "Preview bridge (mask)");
-    } else if (chosenSource?.kind === "video") {
-      setInfo(st, imageFromNodeStream ? "Preview bridge (video, nodestream)" : "Preview bridge (video)");
-    } else if (imageCanvas) {
-      setInfo(st, imageFromNodeStream ? "Preview bridge (image, nodestream)" : "Preview bridge (image)");
-    } else {
-      setInfo(st, "Preview bridge");
-    }
+    return contactSheet(frames);
   }
 
   function getPrimaryOverlaySourceNode(node: ComfyNode): ComfyNode | null {
-    if (isJoinNode(node)) return node;
-
-    if (isPreviewNode(node)) {
-      const previewTarget = String((node?.widgets ?? []).find((widget) => widget?.name === "preview_target")?.value ?? "auto").toLowerCase();
-      const imageIndex = getInputIndexByName(node, "image");
-      const maskIndex = getInputIndexByName(node, "mask");
-      const imageUpstream = imageIndex >= 0 ? getUpstreamNode(node, imageIndex) : null;
-      const maskUpstream = maskIndex >= 0 ? getUpstreamNode(node, maskIndex) : null;
-      if (previewTarget === "mask") return maskUpstream ?? imageUpstream;
-      if (previewTarget === "image") return imageUpstream ?? maskUpstream;
-      return imageUpstream ?? maskUpstream;
-    }
+    if (isTimelineNode(node)) return node;
 
     const adapter = registry.pick(node);
     const adapterInputIndexes = adapter
@@ -682,18 +349,42 @@ export function registerImageOpsLivePreview(): void {
 
   function getPreviewFrameIndex(node: ComfyNode, tick: number): { frameIndex: number; frameCount: number } {
     const frameIndex = Math.max(0, Math.round(tick || 0));
-    const overlayFrameCount = isJoinNode(node)
-      ? getJoinPreviewFrameCount(node)
-      : getPreviewNodeFrameCount(getPrimaryOverlaySourceNode(node) ?? node);
+    const overlayFrameCount = runClip(node)?.count ?? getNodeVideoTiming((!isPreviewNode(node) && getPrimaryOverlaySourceNode(node)) || node, { allowSingleImagePreview: true }).frameCount;
     return {
       frameIndex: overlayFrameCount > 0 ? frameIndex % overlayFrameCount : frameIndex,
       frameCount: Math.max(1, overlayFrameCount),
     };
   }
 
+  /** Draw the current frame again, also when a render of its previous state is under way. */
+  function requestRender(st: NodeState): void {
+    st.nativeDirty = true;
+    if (st.renderInFlight) st.queuedRenderTick ??= st.loopTick ?? 0;
+  }
+
+  /** Take the pictures a run left for this preview. */
+  function readRun(node: ComfyNode, output: any): void {
+    if (output?.imageops_stitch?.[0]) storeStitchRun(node, api, output.imageops_stitch[0]);
+    else if (output?.imageops_view?.[0]) {
+      storeViewRun(node, api, output.imageops_view[0]);
+      // For Open Image and Save Image in the menu of the node.
+      node.imgs = loadRunPictures(api, { count: output.images.length, files: output.images }).images;
+      node.imageIndex = 0;
+    } else return;
+    refreshDependents(node);
+  }
+
+  /** The frontend keeps the outputs through an undo or a change of workflow, but gives them to no node. */
+  function restoreRun(node: ComfyNode, st: NodeState): void {
+    if (st.viewRun || st.stitchRun || !(isPreviewNode(node) || isCropStitchNode(node))) return;
+    const { graph } = node;
+    readRun(node, app.nodeOutputs?.[graph?.isRootGraph === false ? `${graph.id}:${node.id}` : String(node.id)]);
+  }
+
   function renderNode(node: ComfyNode, tick: number = 0): void {
     const st = ensurePreviewWidget(node, progress, canvasSize);
     if (!st) return;
+    restoreRun(node, st);
     const frame = getPreviewFrameIndex(node, tick);
     st.previewFrameIndex = frame.frameIndex;
     st.previewFrameCount = frame.frameCount;
@@ -719,9 +410,15 @@ export function registerImageOpsLivePreview(): void {
     };
 
     const commitRender = (): void => {
-      st.lastKey = renderKey;
+      if (isAppendNode(node)) drawAppendTimeline(node);
+      if (isFrameRangeNode(node)) drawFrameRangeTimeline(node);
+      st.lastKey = st.queuedRenderTick == null ? renderKey : null;
       st.lastRenderTick = tick;
       st.nativeDirty = false;
+      // Editing renders at a lower resolution: come back to the full one once it stops.
+      const remaining = (st.interactionUntil ?? 0) - performance.now();
+      clearTimeout(st.settleTimer);
+      if (remaining > 0 && st.rafId == null) st.settleTimer = setTimeout(() => renderNode(node, tick), remaining + 20);
     };
 
     const failRender = (message: string, error: unknown): void => {
@@ -734,22 +431,6 @@ export function registerImageOpsLivePreview(): void {
     };
 
     st.renderInFlight = true;
-
-    if (isPreviewNode(node)) {
-      if (isGraphTooLarge(node?.graph, cfg.maxGraphNodes)) {
-        setInfo(st, "Live preview disabled: graph too large");
-        stopRAF(st);
-        finishRender();
-        return;
-      }
-      renderPreviewBridgeNode(node, tick).then(() => {
-        commitRender();
-        finishRender();
-      }).catch((err) => {
-        failRender("Preview bridge error (check console)", err);
-      });
-      return;
-    }
 
     if (isDrawNode(node)) {
       if (isGraphTooLarge(node?.graph, cfg.maxGraphNodes)) {
@@ -777,7 +458,7 @@ export function registerImageOpsLivePreview(): void {
         return;
       }
 
-      const upstream = getUpstreamNode(node, 0);
+      const upstream = getUpstreamNode(node, mediaInputIndex(node));
       if (!upstream) {
         setInfo(st, "Live preview: connect a supported loader/chain");
         st.cropGeometry = null;
@@ -785,7 +466,7 @@ export function registerImageOpsLivePreview(): void {
         return;
       }
 
-      renderer.render(upstream, tick, getInputOriginSlot(node, 0), renderCanvasSize).then(result => {
+      renderer.render(upstream, tick, getInputOriginSlot(node, mediaInputIndex(node)), renderCanvasSize).then(result => {
         if (!result?.canvas) {
           setInfo(st, "Live preview: connect a supported loader/chain");
           st.cropGeometry = null;
@@ -804,6 +485,23 @@ export function registerImageOpsLivePreview(): void {
       return;
     }
 
+    if (isPadOutNode(node)) {
+      const upstream = getUpstreamNode(node, mediaInputIndex(node));
+      if (!upstream) { setInfo(st, "Connect an image or video"); finishRender(); return; }
+      renderer.render(upstream, tick, getInputOriginSlot(node, mediaInputIndex(node)), renderCanvasSize).then(result => {
+        if (result?.canvas) {
+          const size = resolveNodeIntrinsicMediaSize(upstream, result.canvas);
+          st.padOutSourceWidth = size.width;
+          st.padOutSourceHeight = size.height;
+          blit(node, st, result.canvas, renderCanvasSize, size.width, size.height);
+          setInfo(st, getPadOutInfoText(node, size.width, size.height));
+          syncPadOutWidgets(node);
+        }
+        commitRender(); finishRender();
+      }).catch(error => failRender("Pad Out preview error", error));
+      return;
+    }
+
     if (isCompNode(node)) {
       if (isGraphTooLarge(node?.graph, cfg.maxGraphNodes)) {
         setInfo(st, "Live preview disabled: graph too large");
@@ -814,7 +512,6 @@ export function registerImageOpsLivePreview(): void {
       }
 
       const slots = getCompSlots(node);
-      const connected: Array<{ slot: string; layerNumber: number; inputIndex: number; image: HTMLCanvasElement; mask: HTMLCanvasElement | null; sourceWidth: number; sourceHeight: number }> = [];
       Promise.all(slots.map(async (slot) => {
         const upstream = getUpstreamNode(node, slot.inputIndex);
         if (!upstream) return null;
@@ -854,72 +551,7 @@ export function registerImageOpsLivePreview(): void {
       return;
     }
 
-    if (isPreviewNode(node) && st.previewCompareMode !== "live") {
-      const compareMode = st.previewCompareMode;
-      const imageBIndex = getInputIndexByName(node, "image_b");
-      const imageBUpstream = imageBIndex >= 0 ? getUpstreamNode(node, imageBIndex) : null;
-
-      // With a B input connected, compare is a real A/B comparison between
-      // the two live-rendered sources instead of live-vs-last-queued-result.
-      if (imageBUpstream) {
-        Promise.all([
-          renderer.render(node, tick, null, renderCanvasSize),
-          renderer.render(imageBUpstream, tick, getInputOriginSlot(node, imageBIndex), renderCanvasSize),
-        ]).then(([resultA, resultB]) => {
-          if (!resultA?.canvas || !resultB?.canvas) {
-            setInfo(st, "Live preview: connect a supported loader/chain");
-            finishRender();
-            return;
-          }
-          const sourceWidth = resultB.canvas.width || resultA.canvas.width || 1;
-          const sourceHeight = resultB.canvas.height || resultA.canvas.height || 1;
-          if (compareMode === "backend") {
-            blit(node, st, resultB.canvas, renderCanvasSize, sourceWidth, sourceHeight);
-            setInfo(st, "Showing B input");
-          } else {
-            blitCompare(node, st, resultA.canvas, resultB.canvas, renderCanvasSize, compareMode, st.previewWipeFraction, sourceWidth, sourceHeight, {
-              solo: "B",
-              diff: "DIFF (A vs B)",
-              wipe: "A ← wipe → B",
-            });
-            setInfo(st, `Comparing A vs B (${compareMode})`);
-          }
-          commitRender();
-          finishRender();
-        }).catch(err => {
-          failRender("Compare preview error (check console)", err);
-        });
-        return;
-      }
-
-      // Compare only makes sense against per-frame stills (mode=images); a strip
-      // or animated export isn't indexable by our own playback tick.
-      const backendImg = widgetString(node, "mode", "images").toLowerCase() === "images"
-        ? getNativePreviewImageForTick(node, tick)
-        : null;
-      if (backendImg) {
-        renderer.render(node, tick, null, renderCanvasSize).then(result => {
-          if (!result?.canvas) {
-            setInfo(st, "Live preview: connect a supported loader/chain");
-            finishRender();
-            return;
-          }
-          const sourceWidth = backendImg.naturalWidth || result.canvas.width || 1;
-          const sourceHeight = backendImg.naturalHeight || result.canvas.height || 1;
-          blitCompare(node, st, result.canvas, backendImg, renderCanvasSize, compareMode, st.previewWipeFraction, sourceWidth, sourceHeight);
-          const frameCount = Array.isArray(node.imgs) ? node.imgs.length : 1;
-          const frameIndex = ((Math.max(0, Math.round(tick)) % frameCount) + frameCount) % frameCount;
-          setInfo(st, `Comparing frame ${frameIndex} (${compareMode}) — both sides are sRGB 8-bit display pixels, not raw HDR`);
-          commitRender();
-          finishRender();
-        }).catch(err => {
-          failRender("Compare preview error (check console)", err);
-        });
-        return;
-      }
-    }
-
-    if (tryRenderNativePreview(node, st, renderCanvasSize)) {
+    if (!isPreviewNode(node) && tryRenderNativePreview(node, st, renderCanvasSize)) {
       commitRender();
       finishRender();
       return;
@@ -932,15 +564,18 @@ export function registerImageOpsLivePreview(): void {
       return;
     }
 
-    renderer.render(node, tick, null, renderCanvasSize).then(result => {
+    renderer.render(node, tick, null, renderCanvasSize).then(async (result) => {
       if (!result?.canvas) {
-        setInfo(st, "Live preview: connect a supported loader/chain");
+        if (isPreviewNode(node)) st.viewed = null;
+        setInfo(st, isPreviewNode(node) ? getPreviewInfoText(node) : "Live preview: connect a supported loader/chain");
         finishRender();
         return;
       }
-      let sourceWidth = result.canvas.width || 1;
-      let sourceHeight = result.canvas.height || 1;
-      const primaryUpstream = getUpstreamNode(node, 0);
+      let shown = (isCropStitchNode(node) && stitchView(node)) || result.canvas;
+      const scale = isTimelineNode(node) || isPreviewNode(node) ? proxyScale(shown) : 1;
+      let sourceWidth = Math.round(shown.width / scale) || 1;
+      let sourceHeight = Math.round(shown.height / scale) || 1;
+      const primaryUpstream = getUpstreamNode(node, mediaInputIndex(node));
       if (primaryUpstream && (isCornerPinNode(node) || isPadOutNode(node) || isRotoNode(node))) {
         const upstreamSize = resolveNodeIntrinsicMediaSize(primaryUpstream, result.canvas);
         if (isPadOutNode(node)) {
@@ -955,8 +590,18 @@ export function registerImageOpsLivePreview(): void {
           sourceHeight = upstreamSize.height;
         }
       }
-      blit(node, st, result.canvas, renderCanvasSize, sourceWidth, sourceHeight);
-      if (result.unsupported) {
+      if (isPreviewNode(node)) {
+        st.viewed = viewedOf(shown);
+        if (isContactSheet(node)) {
+          shown = await renderContactSheet(node, shown);
+          st.viewed = st.viewed && { ...st.viewed, view: "a" };
+          [sourceWidth, sourceHeight] = [shown.width, shown.height];
+        }
+      }
+      blit(node, st, shown, renderCanvasSize, sourceWidth, sourceHeight);
+      if (isPreviewNode(node)) {
+        setInfo(st, getPreviewInfoText(node));
+      } else if (result.unsupported) {
         setInfo(st, "No live preview for this node - showing its input; run the queue to see the real result");
       } else if (isCornerPinNode(node)) {
         setInfo(st, getCornerPinInfoText(node, sourceWidth, sourceHeight));
@@ -965,12 +610,18 @@ export function registerImageOpsLivePreview(): void {
         syncRotoControls(node);
       } else if (isTextNode(node)) {
         setInfo(st, getTextInfoText(node));
+      } else if (isAppendNode(node)) {
+        setInfo(st, getAppendInfoText(node));
+      } else if (isFrameRangeNode(node)) {
+        setInfo(st, getFrameRangeInfoText(node));
       } else if (isRampNode(node)) {
         setInfo(st, getRampInfoText(node));
       } else if (isGrainNode(node)) {
         setInfo(st, getGrainInfoText(node));
       } else if (isConstantNode(node)) {
         setInfo(st, getConstantInfoText(node));
+      } else if (isCropStitchNode(node)) {
+        setInfo(st, getCropStitchInfoText(node));
       } else if (isPadOutNode(node)) {
         setInfo(st, getPadOutInfoText(node, sourceWidth, sourceHeight));
       } else {
@@ -992,31 +643,26 @@ export function registerImageOpsLivePreview(): void {
     });
   }
 
-  function findUpstreamProceduralNode(node: ComfyNode): ComfyNode | null {
-    const seen = new Set<number>();
-    const queue: ComfyNode[] = [...getUpstreamNodes(node)];
-    while (queue.length) {
-      const cur = queue.shift()!;
-      if (!cur || seen.has(cur.id)) continue;
-      seen.add(cur.id);
-      if (hasProceduralAnimation(cur)) return cur;
-      queue.push(...getUpstreamNodes(cur));
-    }
-    return null;
+  let frameShownAt = 0;
+
+  /** Move the frame slider with the playback. */
+  function showFrame(node: ComfyNode): void {
+    const st = ensureState(node);
+    setControl(node, "frame", (st.previewFrameIndex ?? 0) + 1, { max: Math.max(2, st.previewFrameCount) });
+    // The classic canvas draws the slider: a few times per second is enough.
+    if (performance.now() - frameShownAt < 200) return;
+    frameShownAt = performance.now();
+    app.canvas?.setDirty?.(true);
   }
 
   function startLoopIfVideo(node: ComfyNode): void {
-    const st = ensurePreviewWidget(node, progress, canvasSize);
-    if (!st) return;
-
-    const frozenFrameSelector = isFrameSelectorFrozen(node)
-      ? node
-      : findFrozenFrameSelectorUpstream(node);
-    if (frozenFrameSelector) {
-      stopRAF(st);
-      schedule(node, () => renderNode(node, 0), 10);
+    if (syncNativeVideoEdit(node)) {
+      const state = ensureState(node);
+      stopRAF(state);
       return;
     }
+    const st = ensurePreviewWidget(node, progress, canvasSize);
+    if (!st) return;
 
     if (isRotoNode(node) && getRotoState(node).hold != null) {
       stopRAF(st);
@@ -1026,26 +672,26 @@ export function registerImageOpsLivePreview(): void {
     }
 
     const nativeImg = getNativePreviewImage(node);
-    if (nativeImg && !st.nativeAnimated && !isCropNode(node)) {
+    if (nativeImg && !st.nativeAnimated && !isCropNode(node) && !isPreviewNode(node)) {
       stopRAF(st);
+      showWidgets(node, { play: false });
       schedule(node, () => renderNode(node, 0), 10);
       return;
     }
 
     const src = detectSourceUpstream(node);
     const upstreamProcedural = findUpstreamProceduralNode(node);
-    const joinHasMultipleInputs = isJoinNode(node) && getJoinSlots(node).filter((slot) => (node.inputs ?? []).some((input) => input?.name === `image_${slot}` && (input.link ?? null) != null)).length > 1;
-    if (!joinHasMultipleInputs && (!src || (src.kind !== "video" && !src.animated)) && !st.nativeAnimated && !hasProceduralAnimation(node) && !upstreamProcedural) {
+    const still = isContactSheet(node) || (runClip(node)?.count ?? 1) <= 1 && !movingTimeline(node) && (!src || (src.kind !== "video" && !src.animated)) && !st.nativeAnimated && !hasProceduralAnimation(node) && !upstreamProcedural;
+    showWidgets(node, { play: !still, frame: !still });
+    if (still) {
       stopRAF(st);
       schedule(node, () => renderNode(node, 0), 10);
       return;
     }
 
-    let tick = 0;
     let lastLoopTick: number | null = null;
-    const proceduralFrameCount = getProceduralFrameCount(node) ?? (upstreamProcedural ? getProceduralFrameCount(upstreamProcedural) : null);
-    const hasProcedural = proceduralFrameCount != null;
-    const startedAt = performance.now();
+    let lastDecodedFrame: string | null = null;
+    const procedural = hasProceduralAnimation(node) ? node : upstreamProcedural;
     const loop = (): void => {
       if (!st.canvas) {
         stopRAF(st);
@@ -1060,14 +706,17 @@ export function registerImageOpsLivePreview(): void {
         return;
       }
       if ((node as any).flags?.collapsed) {
+        hideVideoSurface(node);
         st.rafId = requestAnimationFrame(loop);
         return;
       }
       const rect = st.canvas.getBoundingClientRect();
-      const isVisible = rect.bottom >= -50 && rect.right >= -50
+      // The frontend sets display: none on widgets out of the viewport, which gives an empty rect.
+      const isVisible = rect.width > 0 && rect.bottom >= -50 && rect.right >= -50
         && rect.top <= (window.innerHeight || document.documentElement.clientHeight) + 50
         && rect.left <= (window.innerWidth || document.documentElement.clientWidth) + 50;
       if (!isVisible) {
+        hideVideoSurface(node);
         st.rafId = requestAnimationFrame(loop);
         return;
       }
@@ -1075,42 +724,33 @@ export function registerImageOpsLivePreview(): void {
       // Feed the global FPS monitor so getRenderCanvasSize() can downscale
       // automatically when the system is stressed (LOD adaptive).
       noteFrame(performance.now());
-      if (hasProcedural) {
-        // Re-read fps on every tick so widget changes take effect immediately.
-        const currentFps = getProceduralPlaybackFps(node) ?? (upstreamProcedural ? getProceduralPlaybackFps(upstreamProcedural) : null) ?? 12;
-        const rawTick = Math.floor(((performance.now() - startedAt) * currentFps) / 1000);
-        tick = proceduralFrameCount != null && proceduralFrameCount > 0 ? (rawTick % proceduralFrameCount) : rawTick;
-      } else if (isFrameSelectorNode(node)) {
-        // FrameRange uses tick as a frame index and must advance at the source video FPS,
-        // not at the RAF rate (60fps), otherwise playback runs at 60/videoFps times speed.
-        // Re-read fps each tick so force_rate widget changes apply immediately.
-        const videoFps = getFrameSelectorUpstreamFps(node);
-        const effectiveFps = videoFps > 0 ? videoFps : 24;
-        tick = Math.floor(((performance.now() - startedAt) * effectiveFps) / 1000);
-      } else if (isJoinNode(node)) {
-        const connectedSlots = getJoinSlots(node).filter((slot) => (node.inputs ?? []).some((input) => input?.name === `image_${slot}` && (input.link ?? null) != null));
-        const firstSlot = connectedSlots[0] ?? 1;
-        const firstInputIndex = (node.inputs ?? []).findIndex((input) => input?.name === `image_${firstSlot}`);
-        const videoFps = firstInputIndex >= 0 ? getUpstreamVideoFps(node, firstInputIndex) : 0;
-        const effectiveFps = videoFps > 0 ? videoFps : 24;
-        tick = Math.floor(((performance.now() - startedAt) * effectiveFps) / 1000);
+      syncPlayback(node);
+      const timeline = isTimelineNode(node) ? node : movingTimeline(node);
+      const playback = timeline || procedural ? null : findPlaybackSource(node);
+      let tick: number;
+      if (timeline) {
+        tick = timelineFrame(timeline);
+      } else if (procedural) {
+        // Read on every frame, so that a new rate or length applies at once.
+        const frames = getProceduralFrameCount(procedural) ?? 1;
+        tick = Math.floor(animationTime(procedural) * tickRate(node)) % frames;
       } else {
-        // Any other node fed by a real VIDEO must also advance at that video's
-        // own fps, not at the RAF rate (up to 60/sec) — otherwise playback runs
-        // at 60/videoFps times real speed and the preview overlay (e.g. Crop's
-        // drag handles) appears to reset/flicker as frames blast past. Falls
-        // back to the previous tick++ behavior for plain IMAGE batches, which
-        // have no inherent fps of their own.
-        const videoFps = getUpstreamVideoFps(node, 0);
-        if (videoFps > 0) {
-          tick = Math.floor(((performance.now() - startedAt) * videoFps) / 1000);
-        } else {
-          tick++;
-        }
+        tick = Math.floor((playback ? playback.video.currentTime : animationTime(node)) * tickRate(node) + 0.01);
       }
-      if (tick !== lastLoopTick) {
+      if (playback && !isCropNode(node)) {
+        const stamp = playbackFrameStamp(playback.video);
+        if (stamp === lastDecodedFrame && !st.nativeDirty) {
+          st.rafId = requestAnimationFrame(loop);
+          return;
+        }
+        if (stamp !== lastDecodedFrame) lastLoopTick = null;
+        lastDecodedFrame = stamp;
+      }
+      st.loopTick = tick;
+      if (tick !== lastLoopTick || st.nativeDirty) {
         lastLoopTick = tick;
         renderNode(node, tick);
+        if (isPreviewNode(node)) showFrame(node);
       }
       st.rafId = requestAnimationFrame(loop);
     };
@@ -1126,24 +766,16 @@ export function registerImageOpsLivePreview(): void {
     }
     for (const n of deps) {
       const nst = ensureState(n);
-      nst.nativeDirty = true;
+      requestRender(nst);
       // Clear the persistent render cache so the renderer re-fetches from the new upstream image
       if ((n as any).__imageops_media?.staticRenderCache) {
         (n as any).__imageops_media.staticRenderCache.clear();
       }
-      if (isJoinNode(n)) {
-        syncJoinControls(n, nodeCtx);
-      }
+      if (isTimelineNode(n)) nodeControls[n.comfyClass!]?.sync?.(n);
       if (!nst.rafId) {
-        // RAF loop not running: start it (also handles image-to-video source type change).
+        // Handles image-to-video source changes too. A running loop picks up the change on its next frame.
         // startLoopIfVideo schedules a render internally.
         startLoopIfVideo(n);
-      } else {
-        // RAF loop already running: do NOT restart (restarting resets tick and breaks
-        // animation sync for procedural nodes like Noise/Grain/CameraShake).
-        // The running loop picks up upstream changes on the next frame automatically.
-        // A tick-0 render is still needed to flush the cleared static cache.
-        schedule(n, () => renderNode(n, 0), 0);
       }
     }
   }
@@ -1153,9 +785,6 @@ export function registerImageOpsLivePreview(): void {
     // Node 2.0 instances may not expose the legacy comfyClass field. Keep the
     // rest of the preview host on one stable class-name contract.
     const nodeAny = node as any;
-    if (typeof nodeAny.title === "string" && nodeAny.title.includes("Color Color Correct")) {
-      nodeAny.title = nodeAny.title.replace("Color Color Correct", "Color Correct");
-    }
     if (!nodeAny.comfyClass) {
       nodeAny.comfyClass = nodeAny.type
         ?? nodeAny.constructor?.nodeData?.name
@@ -1181,8 +810,6 @@ export function registerImageOpsLivePreview(): void {
       }
       try { (st as any)._navWheelCleanup?.(); } catch {}
       try { (st as any)._drawWheelCleanup?.(); } catch {}
-      try { (st as any)._layoutObserverCleanup?.(); } catch {}
-      try { (st as any)._displayObserverCleanup?.(); } catch {}
       // Trigger AbortController-based cleanups, if any interaction module attached one.
       try { (st as any)._abortController?.abort(); } catch {}
       // Release video element and ImageBitmap GPU memory immediately.
@@ -1190,315 +817,111 @@ export function registerImageOpsLivePreview(): void {
       return r;
     };
 
-    deduplicateColorWidgets(node);
-
-    if (isCropNode(node)) {
-      hideCropGeometryWidgets(node);
-      syncCropWidgets(node);
-    }
-    if (isConstantNode(node)) {
-      hideConstantWidgets(node);
-      syncConstantWidgets(node);
-    }
-    if (isGrainNode(node)) {
-      hideGrainWidgets(node);
-      syncGrainWidgets(node);
-    }
-    if (isTextNode(node)) {
-      hideTextWidgets(node);
-      syncTextWidgets(node);
-    }
-    if (isRampNode(node)) {
-      hideRampWidgets(node);
-      syncRampWidgets(node);
-    }
-    if (isDrawNode(node)) {
-      hideDrawWidgets(node);
-      syncDrawWidgets(node);
-    }
-    if (isTransformNode(node)) {
-      hideTransformWidgets(node);
-    }
-    if (isColorCorrectNode(node)) {
-      hideColorCorrectWidgets(node);
-      syncColorCorrectWidgets(node);
-    }
-    if (isCompNode(node)) {
-      hideCompWidgets(node);
-      ensureCompState(node);
-      updateCompControls(node);
-    }
-    if (isJoinNode(node)) {
-      ensureJoinInputs(node, 2);
-      hideJoinWidgets(node);
-      syncJoinControls(node, nodeCtx);
-    }
-    if (isPreviewNode(node)) {
-      hidePreviewWidgets(node);
-      syncPreviewWidgets(node);
-    }
-    if (isFrameSelectorNode(node)) {
-      syncFrameSelectorWidgets(node);
-    }
-    if (isKeyerNode(node)) {
-      hideKeyerWidgets(node);
-      syncKeyerWidgets(node);
-    }
-    if (isPadOutNode(node)) {
-      hidePadOutWidgets(node);
-    }
-    if (isRotoNode(node)) {
-      hideRotoWidgets(node);
-    }
-
-    const syncLateWidgetMirrors = (): void => {
-      try {
-        if (isConstantNode(node)) syncConstantWidgets(node);
-        if (isTextNode(node)) syncTextWidgets(node);
-        if (isRampNode(node)) syncRampWidgets(node);
-        if (isDrawNode(node)) syncDrawWidgets(node);
-        if (isKeyerNode(node)) syncKeyerWidgets(node);
-      } catch (e) {
-        console.warn("[ImageOps] late widget sync failed for", node?.comfyClass, e);
+    // Other nodes are hooked too: a change upstream refreshes the previews that depend on it.
+    const isImageOps = isImageOpsClass(node.comfyClass);
+    const controls = isImageOps ? nodeControls[resolveImageOpsClassName(node.comfyClass)] ?? {} : {};
+    const attach = (): void => {
+      if (!isImageOps) return;
+      attachPreviewNavigation(node, canvasSize);
+      controls.attach?.(node);
+      // The hold control of Roto already stops its preview, on the frame being drawn.
+      if (!isRotoNode(node)) attachPlayback(node, nodeCtx);
+      controls.sync?.(node);
+      if (st.canvas) {
+        const canvas = st.canvas;
+        let fitted = false;
+        const observer = new ResizeObserver(() => {
+          if (canvas.offsetWidth <= 0) return;
+          if (!fitted) fitNodeHeight(node);
+          fitted = true;
+          if (canvas.offsetWidth !== st.previewSize) nodeCtx.refreshPreviewOnly(node);
+        });
+        observer.observe(canvas);
+        st._abortController?.signal.addEventListener("abort", () => observer.disconnect(), { once: true });
       }
     };
-    setTimeout(syncLateWidgetMirrors, 0);
-    setTimeout(syncLateWidgetMirrors, 100);
+    const refresh = (): void => {
+      if (isImageOps) startLoopIfVideo(node);
+      refreshDependents(node);
+    };
 
-    if (isImageOpsClass(node.comfyClass)) {
+    if (isImageOps) {
       node.previewMediaType = "image";
-      ensurePreviewWidget(node, progress, canvasSize, () => nodeCtx.refreshNode(node));
-      bindDefaultResetButton(node);
-      attachPreviewNavigation(node, canvasSize);
       if (isPreviewNode(node)) {
-        attachPreviewInteractionsExt(node, nodeCtx);
+        // The viewer shows the saved images itself.
+        node.hideOutputImages = true;
+        node.onDrawBackground = () => {};
       }
-      if (isConstantNode(node)) {
-        attachConstantInteractionsExt(node, nodeCtx);
-      }
-      if (isGrainNode(node)) {
-        attachGrainInteractionsExt(node, nodeCtx);
-      }
-      if (isTextNode(node)) {
-        attachTextInteractionsExt(node, nodeCtx);
-      }
-      if (isRampNode(node)) {
-        attachRampInteractionsExt(node, nodeCtx);
-      }
-      if (isFrameSelectorNode(node)) {
-        attachFrameSelectorControls(node, nodeCtx);
-      }
-      if (isKeyerNode(node)) {
-        attachKeyerControls(node, nodeCtx);
-      }
-      if (isDrawNode(node)) {
-        attachDrawInteractionsExt(node, drawCtx);
-      }
-      if (isColorCorrectNode(node)) {
-        attachColorCorrectInteractionsExt(node, nodeCtx);
-      }
-      if (isCropNode(node)) {
-        attachCropInteractionsExt(node, cropCtx);
-      }
-      if (isCompNode(node)) {
-        attachCompInteractionsExt(node, compCtx);
-      }
-      if (isJoinNode(node)) {
-        attachJoinInteractionsExt(node, nodeCtx);
-      }
-      if (isPadOutNode(node)) {
-        attachPadOutControls(node, nodeCtx);
-        hydratePadOutTargetFormat(node);
-        syncPadOutControls(node);
-        attachPadOutInteractionsExt(node, nodeCtx);
-      }
-      if (isCornerPinNode(node)) {
-        attachCornerPinInteractionsExt(node, nodeCtx);
-      }
-      if (isRotoNode(node)) {
-        attachRotoInteractionsExt(node, nodeCtx);
-      }
+      ensurePreviewWidget(node, progress, canvasSize, () => nodeCtx.refreshNode(node));
+      attach();
+      addControl(node, { type: "button", name: "reset", label: "Reset" }, () => {
+        resetNodeWidgetsToDefaults(node);
+        controls.reset?.(node);
+        if (st.canvas) st.canvas.style.cursor = "default";
+      });
       startLoopIfVideo(node);
     }
 
     for (const w of (node.widgets ?? [])) {
-      if (typeof w.callback !== 'function' && typeof w.callback !== 'undefined') continue;
+      if (typeof w.callback !== "function" && typeof w.callback !== "undefined") continue;
       const orig = w.callback;
       w.callback = function (this: any) {
+        if (w.name !== "play") holdPlayback(node);
         const r = orig?.apply(this, arguments as any);
-        if (isCropNode(node)) {
-          syncCropWidgets(node, w.name);
-        }
-        if (isDrawNode(node)) {
-          syncDrawWidgets(node, w.name);
-        }
-        if (isColorCorrectNode(node)) {
-          syncColorCorrectWidgets(node);
-        }
-        if (isCompNode(node)) {
-          ensureCompState(node);
-          syncCompWidgets(node, w.name);
-          updateCompControls(node);
-        }
-        if (isPreviewNode(node)) {
-          syncPreviewWidgets(node);
-        }
-        if (isConstantNode(node)) {
-          syncConstantWidgets(node, w.name);
-        }
-        if (isGrainNode(node)) {
-          syncGrainWidgets(node);
-        }
-        if (isTextNode(node)) {
-          syncTextWidgets(node);
-        }
-        if (isRampNode(node)) {
-          syncRampWidgets(node);
-        }
-        if (isFrameSelectorNode(node)) {
-          syncFrameSelectorWidgets(node);
-        }
-        if (isKeyerNode(node)) {
-          syncKeyerWidgets(node);
-        }
-        if (isPadOutNode(node)) {
-          if (w.name === "aspect_ratio") {
-            (st as any).padOutRatioHydrated = false;
-            hydratePadOutTargetFormat(node);
-          } else if (w.name === "snap_to_multiple") {
-            const targetFormat = widgetString(node, "aspect_ratio", "custom");
-            if (targetFormat !== "custom") applyPadOutTargetFormat(node, targetFormat);
-          }
-          syncPadOutControls(node);
-        }
+        controls.sync?.(node, w.name);
         // Use 0ms delay when RAF loop is stopped (frozen FrameRange, static nodes) for
         // instant visual feedback. Use full debounce when the loop is already running -
         // it will pick up widget changes on the next tick automatically.
-        const loopRunning = !!st.rafId;
-        schedule(node, () => {
-          if (isImageOpsClass(node.comfyClass)) startLoopIfVideo(node);
-          refreshDependents(node);
-        }, loopRunning ? cfg.debounceMs : 0);
+        schedule(node, refresh, st.rafId && isPlaying(node) ? cfg.debounceMs : 0);
         return r;
       };
     }
 
-    const chainCb = (prop: "onConnectionsChange" | "onConfigure"): void => {
-      const orig = node[prop];
-      (node as any)[prop] = function (this: any) {
-        if (typeof (node as any).title === "string" && (node as any).title.includes("Color Color Correct")) {
-          (node as any).title = (node as any).title.replace("Color Color Correct", "Color Correct");
-        }
-        if (prop === "onConfigure") {
-          try { st._abortController?.abort(); } catch {}
-          st._abortController = new AbortController();
-          st.previewNavigationHooked = false;
-          (st as any).previewNavigationCanvas = null;
-        }
-        const r = orig?.apply(this, arguments as any);
-        if (isCropNode(node) && prop === "onConfigure") {
-          hideCropGeometryWidgets(node);
-          syncCropWidgets(node);
-          st.cropInteractiveHooked = false;
-          attachCropInteractionsExt(node, cropCtx);
-        }
-        if (isDrawNode(node) && prop === "onConfigure") {
-          hideDrawWidgets(node);
-          st.drawInteractiveHooked = false;
-          attachDrawInteractionsExt(node, drawCtx);
-        }
-        if (isConstantNode(node) && prop === "onConfigure") {
-          hideConstantWidgets(node);
-          attachConstantInteractionsExt(node, nodeCtx);
-          syncConstantWidgets(node);
-        }
-        if (isGrainNode(node) && prop === "onConfigure") {
-          hideGrainWidgets(node);
-          attachGrainInteractionsExt(node, nodeCtx);
-          syncGrainWidgets(node);
-        }
-        if (isTextNode(node) && prop === "onConfigure") {
-          hideTextWidgets(node);
-          attachTextInteractionsExt(node, nodeCtx);
-          syncTextWidgets(node);
-        }
-        if (isRampNode(node) && prop === "onConfigure") {
-          hideRampWidgets(node);
-          st.rampGeometry = null;
-          st.rampDrag = null;
-          st.rampInteractiveHooked = false;
-          attachRampInteractionsExt(node, nodeCtx);
-          syncRampWidgets(node);
-        }
-        if (isKeyerNode(node) && prop === "onConfigure") {
-          hideKeyerWidgets(node);
-          syncKeyerWidgets(node);
-        }
-        if (isColorCorrectNode(node) && prop === "onConfigure") {
-          hideColorCorrectWidgets(node);
-          st.colorInteractiveHooked = false;
-          attachColorCorrectInteractionsExt(node, nodeCtx);
-          syncColorCorrectWidgets(node);
-        }
-        if (isDrawNode(node)) {
-          syncDrawWidgets(node);
-        }
-        if (isCompNode(node) && prop === "onConfigure") {
-          hideCompWidgets(node);
-          ensureCompState(node);
-          syncCompWidgets(node);
-          st.compInteractiveHooked = false;
-          (st as any).compKeyboardHooked = false;
-          attachCompInteractionsExt(node, compCtx);
-          updateCompControls(node);
-        }
-        if (isJoinNode(node)) {
-          if (prop === "onConfigure") {
-            ensureJoinInputs(node, 2);
-            hideJoinWidgets(node);
-            attachJoinInteractionsExt(node, nodeCtx);
-          }
-          syncJoinControls(node, nodeCtx);
-        }
-        if (isCornerPinNode(node) && prop === "onConfigure") {
-          st.cornerPinInteractiveHooked = false;
-          attachCornerPinInteractionsExt(node, nodeCtx);
-        }
-        if (isRotoNode(node) && prop === "onConfigure") {
-          hideRotoWidgets(node);
-          syncRotoControls(node);
-        }
-        if (isPadOutNode(node) && prop === "onConfigure") {
-          hidePadOutWidgets(node);
-          attachPadOutControls(node, nodeCtx);
-          (st as any).padOutRatioHydrated = false;
-          hydratePadOutTargetFormat(node);
-          syncPadOutControls(node);
-          st.padOutInteractiveHooked = false;
-          attachPadOutInteractionsExt(node, nodeCtx);
-        }
-        if (isPreviewNode(node) && prop === "onConfigure") {
-          hidePreviewWidgets(node);
-          attachPreviewInteractionsExt(node, nodeCtx);
-          syncPreviewWidgets(node);
-        }
-        if (isFrameSelectorNode(node) && prop === "onConfigure") {
-          hideFrameSelectorWidgets(node);
-          st.frameSelectorHooked = false;
-          attachFrameSelectorControls(node, nodeCtx);
-          syncFrameSelectorWidgets(node);
-        }
-        if (prop === "onConfigure" && isImageOpsClass(node.comfyClass)) {
-          attachPreviewNavigation(node, canvasSize);
-        }
-        st.nativeDirty = true;
-        if (isImageOpsClass(node.comfyClass)) startLoopIfVideo(node);
-        refreshDependents(node);
+    const origConfigure = node.onConfigure;
+    node.onConfigure = function (this: any) {
+      st._abortController?.abort();
+      st._abortController = new AbortController();
+      const r = origConfigure?.apply(this, arguments as any);
+      Object.assign(st, {
+        previewNavigationHooked: false,
+        previewNavigationCanvas: null,
+        colorInteractiveHooked: false,
+        compInteractiveHooked: false,
+        compKeyboardHooked: false,
+        cornerPinInteractiveHooked: false,
+        cropInteractiveHooked: false,
+        drawInteractiveHooked: false,
+        padOutInteractiveHooked: false,
+        rampInteractiveHooked: false,
+        viewerHooked: false,
+        rotoHooked: false,
+        timelineHooked: false,
+      });
+      attach();
+      st.nativeDirty = true;
+      refresh();
+      return r;
+    };
+
+    const origConnectionsChange = node.onConnectionsChange;
+    node.onConnectionsChange = function (this: any) {
+      const r = origConnectionsChange?.apply(this, arguments as any);
+      controls.sync?.(node);
+      st.nativeDirty = true;
+      refresh();
+      return r;
+    };
+
+    if (isImageOps) {
+      // Frontend 1.52 leaves a hole in widgets_values for each widget that is not saved,
+      // and reads the values back without the holes.
+      const origSerialize = (node as any).onSerialize;
+      (node as any).onSerialize = function (this: any, saved: { widgets_values?: unknown }) {
+        const r = origSerialize?.apply(this, arguments as any);
+        if (Array.isArray(saved.widgets_values)) saved.widgets_values = saved.widgets_values.filter(() => true);
         return r;
       };
-    };
-    chainCb("onConnectionsChange");
-    chainCb("onConfigure");
+    }
 
     const origExecuted = node.onExecuted;
     node.onExecuted = function (this: any, message: any) {
@@ -1513,33 +936,15 @@ export function registerImageOpsLivePreview(): void {
           st.padOutBackendPadT    = Math.max(0, Math.round(Number(src.pad_top)  || 0));
         }
       }
-      if (isFrameSelectorNode(node)) {
-        const count = message?.imageops_frame_range_source_count?.[0];
-        if (typeof count === "number" && count > 0) {
-          st.frameSelectorSourceCount = Math.round(count);
-          syncFrameSelectorWidgets(node);
-        }
+      if (Array.isArray(message?.imageops_clips)) {
+        storeClipTimings(node, message.imageops_clips);
+        controls.sync?.(node);
       }
-      if (isJoinNode(node)) {
-        const count = message?.imageops_append_frame_count?.[0] ?? message?.imageops_join_frame_count?.[0];
-        if (typeof count === "number" && count > 0) {
-          (st as any).joinFrameCount = Math.round(count);
-        }
-        const clipCounts = message?.imageops_append_clip_counts?.[0];
-        if (Array.isArray(clipCounts)) {
-          (st as any).joinBackendClipCounts = clipCounts;
-        }
-        if ((typeof count === "number" && count > 0) || Array.isArray(clipCounts)) {
-          syncJoinControls(node, nodeCtx);
-        }
-      }
+      readRun(node, message);
       st.nativeDirty = false;
       st.lastKey = null;
       st.lastRenderTick = null;
-      schedule(node, () => {
-        if (isImageOpsClass(node.comfyClass)) startLoopIfVideo(node);
-        refreshDependents(node);
-      }, 0);
+      schedule(node, refresh, 0);
       return r;
     };
   }
@@ -1559,6 +964,7 @@ export function registerImageOpsLivePreview(): void {
     }
   });
 
+  trackPointer();
   app.registerExtension({
     name: EXT_NAME,
     settings: buildPreviewSettings(() => {
@@ -1568,41 +974,18 @@ export function registerImageOpsLivePreview(): void {
     commands: [
       { id: "Majoor.ImageOps.RefreshPreviews", label: "ImageOps: Refresh all live previews", function: refreshAllPreviews },
     ],
+    beforeConfigureGraph: dropInterfaceWidgetValues,
     async beforeRegisterNodeDef(nodeType: ComfyNodeConstructor, nodeData: any) {
-      if (nodeData?.display_name && typeof nodeData.display_name === "string" && nodeData.display_name.includes("Color Color Correct")) {
-        nodeData.display_name = nodeData.display_name.replace("Color Color Correct", "Color Correct");
-      }
-      if ((nodeType as any).title && typeof (nodeType as any).title === "string" && (nodeType as any).title.includes("Color Color Correct")) {
-        (nodeType as any).title = (nodeType as any).title.replace("Color Color Correct", "Color Correct");
-      }
       const nodeName = nodeData?.name ?? nodeData?.id ?? nodeData?.class_type ?? nodeData?.comfyClass ?? "";
       if (!isImageOpsClass(nodeName)) return;
       const origOnNodeCreated = nodeType.prototype.onNodeCreated;
       nodeType.prototype.onNodeCreated = function (this: ComfyNode) {
         try { origOnNodeCreated?.apply(this, arguments as any); } catch (e) { console.warn("[ImageOps] origOnNodeCreated threw", e); }
-        try {
-          const self = this as any;
-          if (typeof self.title === "string" && self.title.includes("Color Color Correct")) {
-            self.title = self.title.replace("Color Color Correct", "Color Correct");
-          }
-        } catch {}
-        try { hydrateKeyerDefaults(this, nodeData); } catch (e) { console.warn("[ImageOps] hydrateKeyerDefaults failed for", this?.comfyClass, e); }
         try { hookNode(this); } catch (e) { console.warn("[ImageOps] hookNode failed for", this?.comfyClass, e); }
       };
     },
     // Node 2.0 fallback: called per-instance after the node is fully constructed.
     nodeCreated(node: ComfyNode) {
-      try {
-        if (typeof (node as any).title === "string" && (node as any).title.includes("Color Color Correct")) {
-          (node as any).title = (node as any).title.replace("Color Color Correct", "Color Correct");
-        }
-      } catch {}
-      try {
-        const ctor = node?.constructor as { nodeData?: any } | undefined;
-        hydrateKeyerDefaults(node, ctor?.nodeData);
-      } catch (e) {
-        console.warn("[ImageOps] hydrateKeyerDefaults (nodeCreated) failed for", node?.comfyClass, e);
-      }
       try { hookNode(node); } catch (e) { console.warn("[ImageOps] hookNode (nodeCreated) failed for", node?.comfyClass, e); }
     },
   } as any);

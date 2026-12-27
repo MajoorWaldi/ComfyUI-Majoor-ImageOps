@@ -1,6 +1,6 @@
 {
   "name": "comfyui-majoor-imageops",
-  "version": "0.6.3",
+  "version": "0.8.0",
   "description": "WORK IN PROGRESS",
   "scripts": {
     "generate:metadata": "node scripts/generate-imageops-metadata.mjs",
@@ -29,8 +29,5 @@
     "@napi-rs/canvas": "^1.0.9",
     "esbuild": "^0.27.4",
     "typescript": "^5.9.3"
-  },
-  "dependencies": {
-    "ts-morph": "^28.0.0"
   }
 }

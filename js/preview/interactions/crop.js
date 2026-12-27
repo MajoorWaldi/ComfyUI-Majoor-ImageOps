@@ -10,8 +10,9 @@ import {
   resolveCropAspectRatioValue,
   setCropControlState
 } from "../nodes/crop.js";
-import { getCanvasPointer, screenToWorld } from "../shared/geometry.js";
-import { resetNodeWidgetsToDefaults, widgetNumber } from "../shared/widgets.js";
+import { holdPlayback } from "../shared/playback.js";
+import { getPreviewWorldPoint } from "../shared/geometry.js";
+import { widgetNumber } from "../shared/widgets.js";
 function attachInteractions(node, ctx) {
   const st = node.__imageops_state;
   if (!st?.canvas || st.cropInteractiveHooked) return;
@@ -19,22 +20,7 @@ function attachInteractions(node, ctx) {
   let moveRafPending = false;
   const canvas = st.canvas;
   const listenerOptions = st._abortController?.signal ? { signal: st._abortController.signal } : void 0;
-  const worldPt = (event) => {
-    const raw = getCanvasPointer(canvas, event);
-    return screenToWorld(raw.x, raw.y, st.previewZoom ?? 1, st.previewPanX ?? 0, st.previewPanY ?? 0, canvas.width);
-  };
-  st.cropResetButton?.addEventListener("click", (event) => {
-    event.preventDefault();
-    resetNodeWidgetsToDefaults(node);
-    st.cropAspectRatio = null;
-    st.cropDrag = null;
-    canvas.style.cursor = "default";
-    ctx.schedule(node, () => {
-      ctx.startLoopIfVideo(node);
-      ctx.refreshDependents(node);
-    }, 0);
-    ctx.refreshNode(node);
-  }, listenerOptions);
+  const worldPt = (event) => getPreviewWorldPoint(st, event);
   canvas.addEventListener("pointerdown", (event) => {
     const geometry = st.cropGeometry;
     if (!geometry) return;
@@ -140,7 +126,9 @@ function attachInteractions(node, ctx) {
       moveRafPending = true;
       requestAnimationFrame(() => {
         moveRafPending = false;
+        holdPlayback(node);
         ctx.refreshPreviewOnly(node);
+        ctx.refreshDependents(node);
       });
     }
   }, listenerOptions);

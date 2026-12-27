@@ -1,18 +1,18 @@
 import type { ComfyNode, CornerPinHandle } from "../../types.js";
 import { computeCompRect, getCompLayerOutputCorners, getCompSlots, hasCompLayerCornerPin, syncCompLayers } from "../comp.js";
-import { getOpsConstants } from "../constants.js";
 import { bool, boolAny, num, numAny, str, strAny, w } from "../graph.js";
-import { applyEffectToCanvas, getImageData, makeCanvas, putImageData } from "../renderer.js";
+import { makeCanvas } from "../renderer.js";
 import { blendChannel01 } from "../shared/blend-modes.js";
+import { readRaster, writeRaster } from "../shared/raster.js";
 import { setWidgetValue } from "../shared/widgets.js";
-import { clamp01, linearToSrgb01, luma01, parseHexColor, srgbToLinear01 } from "./color.js";
+import { proxyScale } from "../source.js";
+import { clamp01, parseHexColor } from "./color.js";
 import { fitCanvas, warpCanvasToQuad } from "./geometry.js";
-import { compositeProcessedWithMask, invertMaskCanvas, premultLayerWithMask, resolvePreviewMaskCanvas } from "./masks.js";
-export { blendChannel01 } from "../shared/blend-modes.js";
+import { invertMaskCanvas, premultLayerWithMask, resolvePreviewMaskCanvas } from "./masks.js";
 
 // Extracted with ts-morph
 
-export function merge(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, topCanvasOrInputs: HTMLCanvasElement | HTMLCanvasElement[], _opts?: any, frameIndex: number = 0): HTMLCanvasElement {
+export function merge(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, topCanvasOrInputs: HTMLCanvasElement | HTMLCanvasElement[], frameIndex: number = 0): HTMLCanvasElement {
     const inputs = Array.isArray(topCanvasOrInputs)
       ? topCanvasOrInputs
       : [ctx.canvas, topCanvasOrInputs];
@@ -21,14 +21,12 @@ export function merge(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode,
     if (!topCanvas) return fitCanvas(base, base.width || 1, base.height || 1);
     const mode = strAny(node, ["mode", "blend_mode"], "over", frameIndex);
     const foregroundFit = strAny(node, ["foreground_fit", "fit_mode"], "stretch", frameIndex);
-    const blendSpace = strAny(node, ["blend_space", "color_space"], "linear", frameIndex);
+    const blendSpace = strAny(node, ["blend_space", "color_space"], "srgb", frameIndex);
     const rawOpacity = w(node, "opacity") ? num(node, "opacity", 100, frameIndex) : numAny(node, ["mix", "factor", "fade_factor", "blend_factor", "start_level", "end_level"], 1, frameIndex);
     const opacity = rawOpacity > 1 ? rawOpacity / 100 : rawOpacity;
-    const merged = applyEffectToCanvas(base, (effectCtx, width, height) => {
-      blend(effectCtx, width, height, topCanvas, mode, opacity, foregroundFit, blendSpace);
-    });
+    const foreground = fitMergeForeground(topCanvas, base.width, base.height, foregroundFit, proxyScale(base) / proxyScale(topCanvas));
     const effectMask = resolvePreviewMaskCanvas(node, base, inputs[2] ?? null, frameIndex);
-    return effectMask ? compositeProcessedWithMask(base, merged, effectMask) : merged;
+    return blend(base, foreground, mode, clamp01(opacity), blendSpace === "linear", effectMask);
   }
 
 export function composite(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, inputs: HTMLCanvasElement[]): HTMLCanvasElement {
@@ -47,10 +45,7 @@ export function composite(ctx: CanvasRenderingContext2D, W: number, node: ComfyN
   }
 
 export function comp(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, inputs: HTMLCanvasElement[]): HTMLCanvasElement {
-    return renderCompPreview(
-      node,
-      resolveCompPreviewInputs(node, inputs),
-    ).canvas;
+    return renderCompPreview(node, resolveCompPreviewInputs(node, inputs)).canvas;
   }
 
 export const blendOps = { merge, composite, comp };
@@ -89,6 +84,7 @@ export function compModeToCanvasOp(mode: string): GlobalCompositeOperation {
 
 export function renderCompPreview(node: ComfyNode, inputLayers: Array<{ image: HTMLCanvasElement; mask?: HTMLCanvasElement | null; slot: string; layerNumber: number; inputIndex: number; sourceWidth?: number; sourceHeight?: number }>): {
       canvas: HTMLCanvasElement;
+      coverage: HTMLCanvasElement;
       layers: Array<{
         slot: string;
         layerNumber: number;
@@ -116,6 +112,8 @@ export function renderCompPreview(node: ComfyNode, inputLayers: Array<{ image: H
     const useFirst = bool(node, "use_first_layer_size", true);
     const largestWidth = inputLayers.reduce((value, entry) => Math.max(value, entry.sourceWidth || entry.image.width || 1), 1);
     const largestHeight = inputLayers.reduce((value, entry) => Math.max(value, entry.sourceHeight || entry.image.height || 1), 1);
+    // The editor passes full sizes; in a chain the layers are previews.
+    const pixels = firstInput && !firstInput.sourceWidth ? proxyScale(firstInput.image) : 1;
     const customAspect = str(node, "aspect_ratio", "custom").trim().toLowerCase();
     const customRatio = customAspect === "1:1" || customAspect === "1/1"
             ? 1
@@ -132,15 +130,15 @@ export function renderCompPreview(node: ComfyNode, inputLayers: Array<{ image: H
             ? largestWidth
             : useFirst && firstInput
               ? Math.max(1, firstInput.sourceWidth || firstInput.image.width || 1)
-              : Math.max(1, Math.round(num(node, "width", firstInput?.sourceWidth ?? firstInput?.image.width ?? 1024)));
+              : Math.max(1, Math.round(num(node, "width", 1024) * pixels));
     const outputHeight = useAutoLayering
             ? largestHeight
             : useFirst && firstInput
               ? Math.max(1, firstInput.sourceHeight || firstInput.image.height || 1)
               : customRatio
                 ? Math.max(1, Math.round(outputWidth / customRatio))
-                : Math.max(1, Math.round(num(node, "height", firstInput?.sourceHeight ?? firstInput?.image.height ?? 1024)));
-    if ((useAutoLayering || (useFirst && firstInput) || (!useFirst && !useAutoLayering && customRatio))) {
+                : Math.max(1, Math.round(num(node, "height", 1024) * pixels));
+    if (firstInput?.sourceWidth && (useAutoLayering || useFirst || customRatio)) {
     const ww = w(node, "width");
     const hw = w(node, "height");
     setWidgetValue(ww, outputWidth);
@@ -151,8 +149,10 @@ export function renderCompPreview(node: ComfyNode, inputLayers: Array<{ image: H
     const octx = output.getContext("2d", { willReadFrequently: true })!;
     const alphaCanvas = makeCanvas(outputWidth, outputHeight);
     const alphaCtx = alphaCanvas.getContext("2d", { willReadFrequently: true })!;
-    octx.fillStyle = parseHexColor(str(node, "background_color", "#000000"));
-    octx.fillRect(0, 0, outputWidth, outputHeight);
+    if (str(node, "background", "color") !== "transparent") {
+      octx.fillStyle = parseHexColor(str(node, "background_color", "#000000"));
+      octx.fillRect(0, 0, outputWidth, outputHeight);
+    }
     alphaCtx.clearRect(0, 0, outputWidth, outputHeight);
     const geometries: Array<{
         slot: string;
@@ -204,13 +204,13 @@ export function renderCompPreview(node: ComfyNode, inputLayers: Array<{ image: H
     });
 
     if (cornerPinned) {
-      const warped = warpCanvasToQuad(input, outputWidth, outputHeight, corners, "bilinear");
+      const warped = warpCanvasToQuad(input, outputWidth, outputHeight, corners, "bicubic");
       octx.save();
       octx.globalAlpha = Math.max(0, Math.min(1, layer.opacity));
       octx.globalCompositeOperation = compModeToCanvasOp(layer.mode);
       octx.imageSmoothingEnabled = true;
       octx.imageSmoothingQuality = "high";
-      octx.drawImage(warped.image, 0, 0, outputWidth, outputHeight);
+      octx.drawImage(warped, 0, 0, outputWidth, outputHeight);
       octx.restore();
 
       alphaCtx.save();
@@ -218,7 +218,7 @@ export function renderCompPreview(node: ComfyNode, inputLayers: Array<{ image: H
       alphaCtx.globalCompositeOperation = "source-over";
       alphaCtx.imageSmoothingEnabled = true;
       alphaCtx.imageSmoothingQuality = "high";
-      alphaCtx.drawImage(warped.mask, 0, 0, outputWidth, outputHeight);
+      alphaCtx.drawImage(warped, 0, 0, outputWidth, outputHeight);
       alphaCtx.restore();
       continue;
     }
@@ -244,16 +244,7 @@ export function renderCompPreview(node: ComfyNode, inputLayers: Array<{ image: H
     alphaCtx.restore();
     }
 
-    const image = octx.getImageData(0, 0, outputWidth, outputHeight);
-    const alphaImage = alphaCtx.getImageData(0, 0, outputWidth, outputHeight);
-    const data = image.data;
-    const alphaData = alphaImage.data;
-    for (let index = 0; index < data.length; index += 4) {
-    data[index + 3] = alphaData[index + 3];
-    }
-
-    octx.putImageData(image, 0, 0);
-    return { canvas: output, layers: geometries };
+    return { canvas: output, coverage: alphaCanvas, layers: geometries };
 }
 
 export function resolveCompPreviewInputs(node: ComfyNode, inputs: HTMLCanvasElement[]): Array<{ image: HTMLCanvasElement; mask?: HTMLCanvasElement | null; slot: string; layerNumber: number; inputIndex: number }> {
@@ -279,128 +270,62 @@ export function resolveCompPreviewInputs(node: ComfyNode, inputs: HTMLCanvasElem
     return resolved;
 }
 
-export function normalizeBlendModeName(mode: string): string {
-    const normalized = String(mode || "over").toLowerCase().replace(/[-\s]+/g, "_");
-    return normalized === "normal" ? "over" : normalized;
-}
+/** Weights of foreground and background coverage, from their alphas. Same table as nodes/core/compose.py. */
+const OPERATORS: Record<string, (fa: number, ba: number) => [number, number]> = {
+    under: (fa, ba) => [1 - ba, 1],
+    in: (fa, ba) => [ba, 0],
+    out: (fa, ba) => [1 - ba, 0],
+    atop: (fa, ba) => [ba, 1 - fa],
+    xor: (fa, ba) => [1 - ba, 1 - fa],
+    mask: (fa) => [0, fa],
+    stencil: (fa) => [0, 1 - fa],
+};
 
-export function fitMergeForeground(topCanvas: HTMLCanvasElement, width: number, height: number, fitMode: string): HTMLCanvasElement {
-    const mode = String(fitMode || "stretch").toLowerCase().replace(/[-\s]+/g, "_");
-    const out = makeCanvas(width, height);
-    const octx = out.getContext("2d", { willReadFrequently: true })!;
-    octx.clearRect(0, 0, out.width, out.height);
-    octx.imageSmoothingEnabled = true;
+function fitMergeForeground(image: HTMLCanvasElement, width: number, height: number, fit: string, pixels: number): HTMLCanvasElement {
+    if (fit === "stretch") return fitCanvas(image, width, height);
+    const contained = ["contain", "fit", "letterbox", "pad"].includes(fit);
+    const scale = contained ? Math.min(width / image.width, height / image.height) : pixels;
+    const drawWidth = Math.max(1, Math.round(image.width * scale));
+    const drawHeight = Math.max(1, Math.round(image.height * scale));
+    const output = makeCanvas(width, height);
+    const octx = output.getContext("2d", { willReadFrequently: true })!;
     octx.imageSmoothingQuality = "high";
-    const srcW = Math.max(1, topCanvas.width || 1);
-    const srcH = Math.max(1, topCanvas.height || 1);
-    if (mode === "stretch" || mode === "scale" || mode === "resize" || mode === "fit_exact") {
-    octx.drawImage(topCanvas, 0, 0, out.width, out.height);
-    return out;
-    }
-
-    let drawW = srcW;
-    let drawH = srcH;
-    if (!(mode === "none" || mode === "center" || mode === "original")) {
-    const fitScale = Math.min(out.width / srcW, out.height / srcH);
-    const fillScale = Math.max(out.width / srcW, out.height / srcH);
-    const scale = mode === "cover" || mode === "fill" || mode === "crop" ? fillScale : fitScale;
-    drawW = Math.max(1, Math.round(srcW * scale));
-    drawH = Math.max(1, Math.round(srcH * scale));
-    }
-
-    const dx = Math.round((out.width - drawW) / 2);
-    const dy = Math.round((out.height - drawH) / 2);
-    octx.drawImage(topCanvas, dx, dy, drawW, drawH);
-    return out;
+    octx.drawImage(image, Math.floor((width - drawWidth) / 2), Math.floor((height - drawHeight) / 2), drawWidth, drawHeight);
+    return output;
 }
 
-export function blend(ctx: CanvasRenderingContext2D, W: number, H: number, topCanvas: HTMLCanvasElement, mode: string, mix: number, foregroundFit: string = "stretch", blendSpace: string = "linear"): void {
-    const m = Math.max(0,Math.min(1,mix));
-    if (m<=0) return;
-    const scaledTop = fitMergeForeground(topCanvas, W, H, foregroundFit);
-    const base = getImageData(ctx, W, H);
-    const top = scaledTop.getContext("2d", { willReadFrequently: true })!.getImageData(0, 0, W, H);
-    const bd = base.data;
-    const td = top.data;
-    const blendMode = normalizeBlendModeName(mode);
-    const linear = String(blendSpace || "linear").toLowerCase().replace(/[-\s]+/g, "_") !== "srgb";
-    for (let i = 0; i < bd.length; i += 4) {
-    const arSrgb = bd[i] / 255;
-    const agSrgb = bd[i + 1] / 255;
-    const abSrgb = bd[i + 2] / 255;
-    const aa = bd[i + 3] / 255;
-
-    const brSrgb = td[i] / 255;
-    const bgSrgb = td[i + 1] / 255;
-    const bbSrgb = td[i + 2] / 255;
-    const ba = td[i + 3] / 255;
-
-    const ar = linear ? srgbToLinear01(arSrgb) : arSrgb;
-    const ag = linear ? srgbToLinear01(agSrgb) : agSrgb;
-    const ab = linear ? srgbToLinear01(abSrgb) : abSrgb;
-    const br = linear ? srgbToLinear01(brSrgb) : brSrgb;
-    const bg = linear ? srgbToLinear01(bgSrgb) : bgSrgb;
-    const bb = linear ? srgbToLinear01(bbSrgb) : bbSrgb;
-
-    if (blendMode === "over") {
-      const rr = br * ba + ar * (1 - ba);
-      const rg = bg * ba + ag * (1 - ba);
-      const rb = bb * ba + ab * (1 - ba);
-      const outR = clamp01(ar * (1 - m) + rr * m);
-      const outG = clamp01(ag * (1 - m) + rg * m);
-      const outB = clamp01(ab * (1 - m) + rb * m);
-      const mergedAlpha = ba + aa * (1 - ba);
-      const outA = clamp01(aa * (1 - m) + mergedAlpha * m);
-      bd[i] = Math.round((linear ? linearToSrgb01(outR) : outR) * 255);
-      bd[i + 1] = Math.round((linear ? linearToSrgb01(outG) : outG) * 255);
-      bd[i + 2] = Math.round((linear ? linearToSrgb01(outB) : outB) * 255);
-      bd[i + 3] = Math.round(outA * 255);
-      continue;
+/** Port of composite() in nodes/core/compose.py on canvases of the same size. */
+export function blend(base: HTMLCanvasElement, top: HTMLCanvasElement, modeName: string, opacity: number, linear: boolean, mask: HTMLCanvasElement | null = null): HTMLCanvasElement {
+    const normalized = String(modeName || "over").toLowerCase().replace(/[-\s]+/g, "_");
+    const mode = normalized === "normal" ? "over" : normalized === "linear_dodge" ? "add" : normalized;
+    const operator = OPERATORS[mode];
+    const background = readRaster(base, { linear, premultiply: false });
+    const { data } = background;
+    const front = readRaster(top, { linear, premultiply: false }).data;
+    const matte = mask ? readRaster(mask).data : null;
+    for (let i = 0; i < data.length; i += 4) {
+      const amount = matte ? opacity * matte[i + 3] : opacity;
+      if (amount <= 0) {
+        for (let c = 0; c < 3; c++) data[i + c] *= data[i + 3];
+        continue;
+      }
+      const ba = data[i + 3];
+      let fa = front[i + 3];
+      if (operator) {
+        const [frontWeight, backWeight] = operator(fa, ba);
+        for (let c = 0; c < 3; c++) {
+          const kept = data[i + c] * ba;
+          data[i + c] = kept + (front[i + c] * fa * frontWeight + kept * backWeight - kept) * amount;
+        }
+        data[i + 3] = ba + (fa * frontWeight + ba * backWeight - ba) * amount;
+        continue;
+      }
+      fa *= amount;
+      for (let c = 0; c < 3; c++) {
+        const blended = mode === "over" ? front[i + c] : front[i + c] * (1 - ba) + blendChannel01(data[i + c], front[i + c], mode) * ba;
+        data[i + c] = blended * fa + data[i + c] * ba * (1 - fa);
+      }
+      data[i + 3] = fa + ba * (1 - fa);
     }
-
-    const rr = blendChannel01(ar, br, blendMode) * ba + ar * (1 - ba);
-    const rg = blendChannel01(ag, bg, blendMode) * ba + ag * (1 - ba);
-    const rb = blendChannel01(ab, bb, blendMode) * ba + ab * (1 - ba);
-    const outR = clamp01(ar * (1 - m) + clamp01(rr) * m);
-    const outG = clamp01(ag * (1 - m) + clamp01(rg) * m);
-    const outB = clamp01(ab * (1 - m) + clamp01(rb) * m);
-
-    bd[i] = Math.round((linear ? linearToSrgb01(outR) : outR) * 255);
-    bd[i + 1] = Math.round((linear ? linearToSrgb01(outG) : outG) * 255);
-    bd[i + 2] = Math.round((linear ? linearToSrgb01(outB) : outB) * 255);
-    bd[i + 3] = Math.round(clamp01(aa) * 255);
-    }
-
-    putImageData(ctx, base);
-}
-
-export function applyGlow(ctx: CanvasRenderingContext2D, W: number, H: number, threshold: number, intensity: number, blurPx: number): void {
-    const { luma_weights: LW } = getOpsConstants();
-    const base = getImageData(ctx,W,H);
-    const d = base.data;
-    const hi = new Uint8ClampedArray(d.length);
-    for (let i=0;i<d.length;i+=4){
-    const l=luma01(d[i]/255, d[i+1]/255, d[i+2]/255, LW);
-    if (l>=threshold){
-      hi[i]=d[i]; hi[i+1]=d[i+1]; hi[i+2]=d[i+2]; hi[i+3]=d[i+3];
-    }
-    }
-
-    const tmp = document.createElement("canvas");
-    tmp.width=W;
-    tmp.height=H;
-    const tctx = tmp.getContext("2d", { willReadFrequently: true })!;
-    tctx.putImageData(new ImageData(hi,W,H),0,0);
-    const blur = document.createElement("canvas");
-    blur.width=W;
-    blur.height=H;
-    const bctx = blur.getContext("2d", { willReadFrequently: true })!;
-    bctx.filter=`blur(${Math.max(0,blurPx)}px)`;
-    bctx.drawImage(tmp,0,0);
-    bctx.filter="none";
-    ctx.save();
-    ctx.globalAlpha=Math.max(0,Math.min(1,intensity));
-    ctx.globalCompositeOperation="lighter";
-    ctx.drawImage(blur,0,0);
-    ctx.restore();
+    return writeRaster(background, { linear });
 }

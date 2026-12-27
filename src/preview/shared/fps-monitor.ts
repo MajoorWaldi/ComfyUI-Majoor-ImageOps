@@ -21,6 +21,7 @@ let stressedSince = 0;
  * `performance.now()` timestamp.
  */
 export function noteFrame(now: number): void {
+  if (lastTimestamp > 0 && now - lastTimestamp < 4) return;
   if (lastTimestamp > 0) {
     const dt = now - lastTimestamp;
     if (dt > 0 && dt < 5000) {
@@ -58,8 +59,4 @@ export function isStressed(): boolean {
     }
   }
   return stressedSince > 0;
-}
-
-export function _diagnostics(): { fps: number; stressed: boolean; samples: number } {
-  return { fps: rollingFps(), stressed: isStressed(), samples: filled };
 }

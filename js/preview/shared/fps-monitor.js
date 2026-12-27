@@ -8,6 +8,7 @@ const samples = new Array(SAMPLE_COUNT).fill(0);
 let lastTimestamp = 0;
 let stressedSince = 0;
 function noteFrame(now) {
+  if (lastTimestamp > 0 && now - lastTimestamp < 4) return;
   if (lastTimestamp > 0) {
     const dt = now - lastTimestamp;
     if (dt > 0 && dt < 5e3) {
@@ -40,11 +41,7 @@ function isStressed() {
   }
   return stressedSince > 0;
 }
-function _diagnostics() {
-  return { fps: rollingFps(), stressed: isStressed(), samples: filled };
-}
 export {
-  _diagnostics,
   isStressed,
   noteFrame
 };

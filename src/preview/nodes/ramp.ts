@@ -1,22 +1,6 @@
 import type { ComfyNode, RampHandle, RampPreviewGeometry } from "../../types.js";
 import { resolveImageOpsClassName } from "../shared/classes.js";
-import { findWidget, setWidgetStringValuesByName, setWidgetValue, widgetNumber, widgetString } from "../shared/widgets.js";
-
-const RAMP_RATIO_PRESETS: Record<string, number> = {
-  "1:1": 1,
-  "3:4": 3 / 4,
-  "4:3": 4 / 3,
-  "16:9": 16 / 9,
-  "9:16": 9 / 16,
-};
-
-function resolveRampRatioPreset(width: number, height: number): string {
-  const ratio = width / Math.max(1, height);
-  for (const [preset, presetRatio] of Object.entries(RAMP_RATIO_PRESETS)) {
-    if (Math.abs(ratio - presetRatio) <= 0.02) return preset;
-  }
-  return "custom";
-}
+import { findWidget, setWidgetValue, widgetNumber, widgetString } from "../shared/widgets.js";
 
 export const NODE_CLASS = "ImageOpsRamp";
 
@@ -24,22 +8,10 @@ export function isNode(node: ComfyNode): boolean {
   return resolveImageOpsClassName(node?.comfyClass) === NODE_CLASS;
 }
 
-export type RampControlsUi = {
-  controls: HTMLDivElement | null;
-};
-
-export function createRampControlsUi(): RampControlsUi {
-  return { controls: null };
-}
-
-export function hideRampWidgets(node: ComfyNode): void {
-  if (!isNode(node)) return;
-}
-
 export function getRampInfoText(node: ComfyNode): string {
   const width = Math.max(1, Math.round(widgetNumber(node, "width", 1024)));
   const height = Math.max(1, Math.round(widgetNumber(node, "height", 1024)));
-  const frameCount = Math.max(1, Math.round(widgetNumber(node, "frame_count", widgetNumber(node, "frame_length", widgetNumber(node, "batch_size", 1)))));
+  const frameCount = Math.max(1, Math.round(widgetNumber(node, "frame_count", 1)));
   const shape = widgetString(node, "ramp_shape", "linear");
   return `Ramp preview (${shape}, ${width}x${height}, frames ${frameCount})`;
 }
@@ -86,14 +58,4 @@ export function setRampHandle(node: ComfyNode, handle: RampHandle, xNorm: number
     setWidgetValue(findWidget(node, "end_x"), xNorm, { notify });
     setWidgetValue(findWidget(node, "end_y"), yNorm, { notify });
   }
-}
-
-export function syncRampWidgets(node: ComfyNode): void {
-  if (!isNode(node)) return;
-  hideRampWidgets(node);
-
-  const colorA = widgetString(node, "color_a", "#ffffff");
-  const colorB = widgetString(node, "color_b", "#000000");
-  setWidgetStringValuesByName(node, "color_a", colorA, { notify: false, dirty: false });
-  setWidgetStringValuesByName(node, "color_b", colorB, { notify: false, dirty: false });
 }

@@ -29,7 +29,7 @@ export function attachPreviewNavigation(node: ComfyNode, canvasSize: number): vo
   const safeRect = (): { rect: DOMRect; sx: number; sy: number } | null => {
     const rect = canvas.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) return null;
-    return { rect, sx: canvas.width / rect.width, sy: canvas.height / rect.height };
+    return { rect, sx: st.previewSize / rect.width, sy: st.previewSize / rect.height };
   };
 
   // ── Left-drag pan ──
@@ -94,8 +94,8 @@ export function attachPreviewNavigation(node: ComfyNode, canvasSize: number): vo
     const r = safeRect();
     if (!r) return;
     // Mouse position relative to canvas center
-    const mx = (event.clientX - r.rect.left) * r.sx - canvas.width / 2;
-    const my = (event.clientY - r.rect.top) * r.sy - canvas.height / 2;
+    const mx = (event.clientX - r.rect.left) * r.sx - st.previewSize / 2;
+    const my = (event.clientY - r.rect.top) * r.sy - st.previewSize / 2;
     const factor = event.deltaY < 0 ? 1.1 : 1 / 1.1;
     const prevZoom = st.previewZoom ?? 1;
     const newZoom = clampPreviewZoom(prevZoom * factor);

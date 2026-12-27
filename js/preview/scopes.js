@@ -8,7 +8,7 @@ function computeScopes(imageData, opts) {
   const { width: W, height: H, data } = imageData;
   const lw = opts?.lumaWeights ?? [0.2126, 0.7152, 0.0722];
   const step = Math.max(1, Math.floor(opts?.sampleStep ?? 2));
-  const hist = new Uint32Array(256);
+  const [hist, histR, histG, histB] = [0, 1, 2, 3].map(() => new Uint32Array(256));
   const waveW = Math.max(64, Math.floor(opts?.waveWidth ?? 256));
   const waveH = Math.max(64, Math.floor(opts?.waveHeight ?? 64));
   const waveform = new Uint32Array(waveW * waveH);
@@ -18,7 +18,6 @@ function computeScopes(imageData, opts) {
   const vecSize = Math.max(64, Math.floor(opts?.vectorscopeSize ?? 96));
   const vectorscope = new Uint32Array(vecSize * vecSize);
   for (let y = 0; y < H; y += step) {
-    const wy = Math.floor(y / Math.max(1, H - 1) * (waveW - 1));
     for (let x = 0; x < W; x += step) {
       const i = (y * W + x) * 4;
       const r = data[i] / 255;
@@ -27,6 +26,9 @@ function computeScopes(imageData, opts) {
       const Y = clamp01(luma(r, g, b, lw));
       const bin = Math.max(0, Math.min(255, Y * 255 | 0));
       hist[bin] += 1;
+      histR[data[i]] += 1;
+      histG[data[i + 1]] += 1;
+      histB[data[i + 2]] += 1;
       const wx = Math.floor(x / Math.max(1, W - 1) * (waveW - 1));
       const py = Math.max(0, Math.min(waveH - 1, (1 - Y) * (waveH - 1) | 0));
       waveform[py * waveW + wx] += 1;
@@ -43,24 +45,26 @@ function computeScopes(imageData, opts) {
       vectorscope[vy * vecSize + vx] += 1;
     }
   }
-  return { hist, waveform, waveformR, waveformG, waveformB, waveW, waveH, vectorscope, vecSize };
+  return { hist, histR, histG, histB, waveform, waveformR, waveformG, waveformB, waveW, waveH, vectorscope, vecSize };
 }
-function drawHistogram(ctx, W, H, hist) {
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
+function drawHistogram(ctx, W, H, { hist, histR, histG, histB }) {
   ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "rgba(0,0,0,0.35)";
-  ctx.fillRect(0, 0, W, H);
-  let maxV = 1;
-  for (let i = 0; i < 256; i++) maxV = Math.max(maxV, hist[i]);
-  ctx.strokeStyle = "rgba(255,255,255,0.7)";
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let i = 0; i < 256; i++) {
-    const x = i / 255 * (W - 1);
-    const y = H - hist[i] / maxV * (H - 2) - 1;
-    if (i === 0) ctx.moveTo(x, y);
-    else ctx.lineTo(x, y);
+  const highest = Math.max(1, ...[hist, histR, histG, histB].map((bins) => Math.max(...bins.subarray(1, 255))));
+  const curve = (bins) => {
+    ctx.beginPath();
+    ctx.moveTo(0, H);
+    bins.forEach((count, i) => ctx.lineTo(i / 255 * W, H - Math.min(1, count / highest) * (H - 2)));
+    ctx.lineTo(W, H);
+  };
+  ctx.globalCompositeOperation = "lighter";
+  for (const [bins, color] of [[histR, "rgba(255,60,60,0.55)"], [histG, "rgba(60,220,60,0.55)"], [histB, "rgba(70,110,255,0.55)"]]) {
+    curve(bins);
+    ctx.fillStyle = color;
+    ctx.fill();
   }
+  ctx.globalCompositeOperation = "source-over";
+  curve(hist);
+  ctx.strokeStyle = "rgba(255,255,255,0.8)";
   ctx.stroke();
 }
 function drawWaveform(ctx, W, H, wf, wfW, wfH) {
@@ -76,7 +80,7 @@ function drawWaveform(ctx, W, H, wf, wfW, wfH) {
     const sy = Math.min(wfH - 1, Math.floor(y / Math.max(1, H - 1) * (wfH - 1)));
     for (let x = 0; x < W; x++) {
       const sx = Math.min(wfW - 1, Math.floor(x / Math.max(1, W - 1) * (wfW - 1)));
-      const v = wf[sy * wfW + sx] / maxV;
+      const v = Math.sqrt(wf[sy * wfW + sx] / maxV);
       const a = Math.max(0, Math.min(255, v * 255 | 0));
       const idx = (y * W + x) * 4;
       d[idx] = 220;
@@ -101,24 +105,12 @@ function drawRgbWaveform(ctx, W, H, wr, wg, wb, wfW, wfH) {
     for (let x = 0; x < W; x++) {
       const sx = Math.min(wfW - 1, Math.floor(x / Math.max(1, W - 1) * (wfW - 1)));
       const sIdx = sy * wfW + sx;
-      const ar = Math.max(0, Math.min(255, wr[sIdx] / maxV * 255 | 0));
-      const ag = Math.max(0, Math.min(255, wg[sIdx] / maxV * 255 | 0));
-      const ab = Math.max(0, Math.min(255, wb[sIdx] / maxV * 255 | 0));
       const idx = (y * W + x) * 4;
-      if (ar >= ag && ar >= ab) {
-        d[idx] = 255;
-        d[idx + 1] = 80;
-        d[idx + 2] = 80;
-      } else if (ag >= ar && ag >= ab) {
-        d[idx] = 80;
-        d[idx + 1] = 255;
-        d[idx + 2] = 80;
-      } else {
-        d[idx] = 80;
-        d[idx + 1] = 160;
-        d[idx + 2] = 255;
-      }
-      d[idx + 3] = Math.max(ar, ag, ab);
+      const traces = [wr, wg, wb].map((trace) => Math.sqrt(trace[sIdx] / maxV));
+      const alpha = Math.max(...traces);
+      if (alpha === 0) continue;
+      for (let c = 0; c < 3; c++) d[idx + c] = 60 + 195 * traces[c] / alpha;
+      d[idx + 3] = alpha * 255;
     }
   }
   ctx.putImageData(img, 0, 0);
@@ -136,7 +128,7 @@ function drawVectorscope(ctx, S, data, size) {
     const sy = Math.min(size - 1, Math.floor(y / Math.max(1, S - 1) * (size - 1)));
     for (let x = 0; x < S; x++) {
       const sx = Math.min(size - 1, Math.floor(x / Math.max(1, S - 1) * (size - 1)));
-      const v = data[sy * size + sx] / maxV;
+      const v = Math.sqrt(data[sy * size + sx] / maxV);
       const a = Math.max(0, Math.min(255, v * 255 | 0));
       const idx = (y * S + x) * 4;
       d[idx] = 180;

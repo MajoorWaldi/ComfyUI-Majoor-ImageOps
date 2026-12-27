@@ -73,24 +73,6 @@ function rotateDiscrete(source, quarterTurns) {
   octx.drawImage(source, -source.width / 2, -source.height / 2);
   return output;
 }
-function reflectCoordinate(value, size) {
-  if (size <= 1) return 0;
-  let coord = value;
-  const max = size - 1;
-  while (coord < 0 || coord > max) {
-    if (coord < 0) coord = -coord;
-    if (coord > max) coord = max - (coord - max);
-  }
-  return coord;
-}
-function reflectCoord(value, maxInclusive) {
-  if (maxInclusive <= 0) return 0;
-  const period = maxInclusive * 2;
-  let x = value % period;
-  if (x < 0) x += period;
-  if (x > maxInclusive) x = period - x;
-  return x;
-}
 function resolveResizeDimensions(node, sourceWidth, sourceHeight) {
   let width = Math.round(numAny(node, ["target_width", "width", "largest_size"], 0));
   let height = Math.round(numAny(node, ["target_height", "height", "largest_size"], 0));
@@ -170,8 +152,6 @@ export {
   extractMaskDrivenCrop,
   fitCanvas,
   flipCanvas,
-  reflectCoord,
-  reflectCoordinate,
   resizeWithMode,
   resolveResizeDimensions,
   rotateDiscrete

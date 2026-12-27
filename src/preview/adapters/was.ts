@@ -20,7 +20,7 @@ export function wasAdapters(): Adapter[] {
                (node.widgets ?? []).some((w: ComfyWidget) => w?.name === "gamma");
       },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.levels(ctx, canvasSize, node, { wasCompat: true }); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.levels(ctx, canvasSize, node); }
     },
     {
       name: "was:huesat",
@@ -31,7 +31,7 @@ export function wasAdapters(): Adapter[] {
         return (node.widgets ?? []).some((w: ComfyWidget) => w?.name === "hue" || w?.name === "hue_deg");
       },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.hueSat(ctx, canvasSize, node, { wasCompat: true }); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.hueSat(ctx, canvasSize, node); }
     },
     {
       name: "was:invert",
@@ -41,7 +41,7 @@ export function wasAdapters(): Adapter[] {
         return n.includes("invert");
       },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.invert(ctx, canvasSize, node); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<HTMLCanvasElement> { return ops.invert(ctx, canvasSize, node); }
     },
     {
       name: "was:blend",
@@ -51,7 +51,7 @@ export function wasAdapters(): Adapter[] {
         return n.includes("blend") || n.includes("merge") || (node.widgets ?? []).some((w: ComfyWidget) => w?.name === "mode");
       },
       inputs: 2,
-      async apply({ ctx, canvasSize, node, inputs }: AdapterApplyContext): Promise<void> { ops.merge(ctx, canvasSize, node, inputs[1], { wasCompat: true }); }
+      async apply({ ctx, canvasSize, node, inputs }: AdapterApplyContext): Promise<HTMLCanvasElement> { return ops.merge(ctx, canvasSize, node, inputs[1]); }
     },
   ];
 }

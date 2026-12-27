@@ -87,27 +87,6 @@ export function rotateDiscrete(source: HTMLCanvasElement, quarterTurns: number):
     return output;
 }
 
-export function reflectCoordinate(value: number, size: number): number {
-    if (size <= 1) return 0;
-    let coord = value;
-    const max = size - 1;
-    while (coord < 0 || coord > max) {
-    if (coord < 0) coord = -coord;
-    if (coord > max) coord = max - (coord - max);
-    }
-
-    return coord;
-}
-
-export function reflectCoord(value: number, maxInclusive: number): number {
-    if (maxInclusive <= 0) return 0;
-    const period = maxInclusive * 2;
-    let x = value % period;
-    if (x < 0) x += period;
-    if (x > maxInclusive) x = period - x;
-    return x;
-}
-
 export function resolveResizeDimensions(node: ComfyNode, sourceWidth: number, sourceHeight: number): { width: number; height: number; mode: string; filter: string; fillColor: string; cropPosition: string } {
     let width = Math.round(numAny(node, ["target_width", "width", "largest_size"], 0));
     let height = Math.round(numAny(node, ["target_height", "height", "largest_size"], 0));

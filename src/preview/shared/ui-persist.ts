@@ -41,27 +41,3 @@ export function setUiState(nodeClass: string, key: string, value: unknown): void
     // quota or serialization error — ignore
   }
 }
-
-export function clearUiState(nodeClass: string, key: string): void {
-  const ls = safeGet();
-  if (!ls) return;
-  try { ls.removeItem(buildKey(nodeClass, key)); } catch {}
-}
-
-/**
- * Bind an HTMLDetailsElement (or any element exposing a boolean "open"/expanded
- * state via a getter callback) to persist its collapsed/expanded state.
- */
-export function bindCollapsibleToUiState(
-  element: HTMLDetailsElement | null,
-  nodeClass: string,
-  key: string,
-  defaultOpen: boolean = true,
-): void {
-  if (!element) return;
-  const stored = getUiState<boolean>(nodeClass, key, defaultOpen);
-  element.open = stored;
-  element.addEventListener("toggle", () => {
-    setUiState(nodeClass, key, element.open);
-  });
-}

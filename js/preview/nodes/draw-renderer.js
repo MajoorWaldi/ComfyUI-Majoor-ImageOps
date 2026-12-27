@@ -1,3 +1,4 @@
+import { mediaInputIndex } from "../shared/video-edit.js";
 import {
   clampDrawDimension,
   clampDrawOpacity,
@@ -18,7 +19,6 @@ import { ensurePreviewWidget } from "../shared/preview-widget.js";
 import { ensureState, getRenderCanvasSize, setInfo } from "../shared/state.js";
 import {
   findWidget,
-  setWidgetStringValue,
   setWidgetValue,
   widgetBoolean,
   widgetNumber,
@@ -29,8 +29,7 @@ import {
   getDrawInfoText,
   isNode as isDrawNode,
   syncDrawWidgets,
-  updateDrawOverlayWidget,
-  updateDrawToolButtons
+  updateDrawOverlayWidget
 } from "./draw.js";
 function strokeStyle(color, opacity) {
   const normalized = normalizeDrawColor(color, "#FFFFFF");
@@ -219,10 +218,7 @@ function popDrawUndoSnapshot(node) {
 function setDrawBrushSize(node, size) {
   const nextSize = clampDrawSize(size, widgetNumber(node, "brush_size", 10));
   setWidgetValue(findWidget(node, "brush_size"), nextSize);
-  const st = ensureState(node);
-  if (st.drawSizeInput) st.drawSizeInput.value = String(nextSize);
-  if (st.drawSizeLabel) st.drawSizeLabel.textContent = String(nextSize);
-  st.drawSizeHintUntil = performance.now() + 900;
+  ensureState(node).drawSizeHintUntil = performance.now() + 900;
 }
 function ensureDrawCanvasSize(node, width, height, persist = false) {
   const st = ensureState(node);
@@ -250,36 +246,15 @@ function deriveMaskCanvasFromCanvas(source) {
   octx.putImageData(image, 0, 0);
   return output;
 }
-function maskToOpaqueDisplayCanvas(source) {
-  const output = createOffscreenCanvas(Math.max(1, source.width || 1), Math.max(1, source.height || 1));
-  const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.clearRect(0, 0, output.width, output.height);
-  octx.drawImage(source, 0, 0, output.width, output.height);
-  const image = octx.getImageData(0, 0, output.width, output.height);
-  const data = image.data;
-  for (let index = 0; index < data.length; index += 4) {
-    const fromAlpha = data[index + 3];
-    const lumaRaw = 0.2126 * data[index] + 0.7152 * data[index + 1] + 0.0722 * data[index + 2];
-    const fromLuma = Math.round(lumaRaw * (fromAlpha / 255));
-    const matte = Math.max(fromAlpha, fromLuma);
-    const v = matte > 0 ? 255 : 0;
-    data[index] = v;
-    data[index + 1] = v;
-    data[index + 2] = v;
-    data[index + 3] = 255;
-  }
-  octx.putImageData(image, 0, 0);
-  return output;
-}
 async function renderDrawNode(node, tick, session) {
   const st = ensurePreviewWidget(node, session.progress, session.canvasSize);
   if (!st) return;
   const renderCanvasSize = session.canvasSize;
-  const upstream = getUpstreamNode(node, 0);
+  const upstream = getUpstreamNode(node, mediaInputIndex(node));
   let baseCanvas = null;
   let inputSize = null;
   if (upstream) {
-    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, 0), renderCanvasSize);
+    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, mediaInputIndex(node)), renderCanvasSize);
     baseCanvas = rendered.canvas;
     inputSize = resolveNodeIntrinsicMediaSize(upstream, baseCanvas);
   }
@@ -293,11 +268,6 @@ async function renderDrawNode(node, tick, session) {
   syncDrawWidgets(node);
   setInfo(st, getDrawInfoText(node, previewCanvas.width || 1, previewCanvas.height || 1));
 }
-function setDrawTool(node, tool, session) {
-  setWidgetStringValue(findWidget(node, "tool"), tool);
-  updateDrawToolButtons(node);
-  void renderDrawNode(node, 0, session);
-}
 async function ensureDrawInteractionReady(node, session) {
   const st = ensureState(node);
   if (!st.drawGeometry || !st.drawCanvas) {
@@ -307,11 +277,11 @@ async function ensureDrawInteractionReady(node, session) {
   return !!next.drawGeometry && !!next.drawCanvas;
 }
 async function renderDrawMaskCanvas(node, tick, session) {
-  const upstream = getUpstreamNode(node, 0);
+  const upstream = getUpstreamNode(node, mediaInputIndex(node));
   let width = clampDrawDimension(widgetNumber(node, "width", 1024));
   let height = clampDrawDimension(widgetNumber(node, "height", 1024));
   if (upstream) {
-    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, 0), getRenderCanvasSize(ensureState(node)));
+    const rendered = await session.renderer.render(upstream, tick, getInputOriginSlot(node, mediaInputIndex(node)), getRenderCanvasSize(ensureState(node)));
     if (rendered.canvas) {
       const sourceSize = resolveNodeIntrinsicMediaSize(upstream, rendered.canvas);
       width = Math.max(1, sourceSize.width || rendered.canvas.width || width);
@@ -361,7 +331,6 @@ export {
   drawPointerDynamics,
   ensureDrawCanvasSize,
   ensureDrawInteractionReady,
-  maskToOpaqueDisplayCanvas,
   paintDrawSegment,
   popDrawUndoSnapshot,
   pushDrawUndoSnapshot,
@@ -371,6 +340,5 @@ export {
   renderMaskInputForComp,
   restoreCanvas,
   setDrawBrushSize,
-  setDrawTool,
   strokeStyle
 };

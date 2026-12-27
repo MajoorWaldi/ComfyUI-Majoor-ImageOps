@@ -5,7 +5,7 @@ import {
     isNode,
     setCornerPinHandle,
 } from "../nodes/corner-pin.js";
-import { getCanvasPointer, screenToWorld } from "../shared/geometry.js";
+import { getPreviewWorldPoint } from "../shared/geometry.js";
 
 function safeSetPointerCapture(canvas: HTMLCanvasElement, pointerId: number): void {
   try { canvas.setPointerCapture?.(pointerId); } catch { /* ignore */ }
@@ -24,10 +24,7 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
   const canvas = st.canvas;
   const listenerOptions = st._abortController?.signal ? { signal: st._abortController.signal } : undefined;
 
-  const worldPt = (event: PointerEvent) => {
-    const raw = getCanvasPointer(canvas, event);
-    return screenToWorld(raw.x, raw.y, st.previewZoom ?? 1, st.previewPanX ?? 0, st.previewPanY ?? 0, canvas.width);
-  };
+  const worldPt = (event: PointerEvent) => getPreviewWorldPoint(st, event);
 
   canvas.addEventListener("pointerdown", (event: PointerEvent) => {
     const geometry = st.cornerPinGeometry;

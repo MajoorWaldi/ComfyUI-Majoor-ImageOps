@@ -1,54 +1,15 @@
-import { getRampHit, isNode as isRampNode, rampCanvasToNormalized, setRampHandle, syncRampWidgets } from "../nodes/ramp.js";
-import { syncDarkColorInputUI } from "../shared/dom-styles.js";
-import { getCanvasPointer, screenToWorld } from "../shared/geometry.js";
-import { findWidget, setWidgetBooleanValue, setWidgetStringValue, setWidgetStringValuesByName, setWidgetValue } from "../shared/widgets.js";
-const RAMP_RATIO_PRESETS = {
-  "1:1": 1,
-  "3:4": 3 / 4,
-  "4:3": 4 / 3,
-  "16:9": 16 / 9,
-  "9:16": 9 / 16
-};
-function clampInt(value, fallback, min, max) {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, Math.round(value)));
-}
-function clampFloat(value, fallback, min, max) {
-  if (!Number.isFinite(value)) return fallback;
-  return Math.max(min, Math.min(max, value));
-}
+import { getRampHit, isNode as isRampNode, rampCanvasToNormalized, setRampHandle } from "../nodes/ramp.js";
+import { holdPlayback } from "../shared/playback.js";
+import { getPreviewWorldPoint } from "../shared/geometry.js";
 function attachInteractions(node, ctx) {
   if (!isRampNode(node)) return;
   const st = node.__imageops_state ?? null;
-  const root = st?.previewRoot;
   const canvas = st?.canvas;
-  if (!st || !root || !canvas || st.rampInteractiveHooked) return;
+  if (!st || !canvas || st.rampInteractiveHooked) return;
   st.rampInteractiveHooked = true;
   const listenerOptions = st._abortController?.signal ? { signal: st._abortController.signal } : void 0;
   let moveRafPending = false;
-  const worldPt = (event) => {
-    const raw = getCanvasPointer(canvas, event);
-    return screenToWorld(raw.x, raw.y, st.previewZoom ?? 1, st.previewPanX ?? 0, st.previewPanY ?? 0, canvas.width);
-  };
-  const refresh = () => {
-    syncRampWidgets(node);
-    ctx.refreshNode(node);
-  };
-  const ratioSelect = root.querySelector('select[data-ramp-ratio="1"]');
-  const applyRatioPreset = (changedField) => {
-    const preset = String(ratioSelect?.value ?? "custom");
-    const ratio = RAMP_RATIO_PRESETS[preset];
-    if (!ratio) return;
-    const widthWidget = findWidget(node, "width");
-    const heightWidget = findWidget(node, "height");
-    const currentWidth = clampInt(Number(widthWidget?.value ?? 1024), 1024, 1, 8192);
-    const currentHeight = clampInt(Number(heightWidget?.value ?? 1024), 1024, 1, 8192);
-    if (changedField === "width") {
-      setWidgetValue(heightWidget, clampInt(currentWidth / ratio, currentHeight, 1, 8192));
-    } else {
-      setWidgetValue(widthWidget, clampInt(currentHeight * ratio, currentWidth, 1, 8192));
-    }
-  };
+  const worldPt = (event) => getPreviewWorldPoint(st, event);
   canvas.addEventListener("pointerdown", (event) => {
     const geometry = st.rampGeometry;
     if (!geometry) return;
@@ -81,8 +42,9 @@ function attachInteractions(node, ctx) {
       moveRafPending = true;
       requestAnimationFrame(() => {
         moveRafPending = false;
-        syncRampWidgets(node);
+        holdPlayback(node);
         ctx.refreshPreviewOnly(node);
+        ctx.refreshDependents(node);
       });
     }
   }, listenerOptions);
@@ -100,7 +62,6 @@ function attachInteractions(node, ctx) {
       const mapped = rampCanvasToNormalized(st.rampGeometry, point.x, point.y);
       setRampHandle(node, drag.handle, mapped.xNorm, mapped.yNorm, true);
     }
-    syncRampWidgets(node);
     ctx.refreshNode(node);
   };
   canvas.addEventListener("pointerup", releaseDrag, listenerOptions);
@@ -108,62 +69,6 @@ function attachInteractions(node, ctx) {
   canvas.addEventListener("pointerleave", () => {
     if (!st.rampDrag) canvas.style.cursor = "default";
   }, listenerOptions);
-  for (const input of Array.from(root.querySelectorAll("input[data-ramp-field]"))) {
-    const field = String(input.dataset.rampField ?? "");
-    if (field === "alpha") {
-      input.addEventListener("input", () => {
-        const value = Math.max(0, Math.min(100, Number(input.value)));
-        setWidgetValue(findWidget(node, "alpha"), value / 100);
-        refresh();
-      }, listenerOptions);
-      continue;
-    }
-    input.addEventListener("change", () => {
-      const numeric = Number(input.value);
-      if (field === "width" || field === "height") {
-        setWidgetValue(findWidget(node, field), clampInt(numeric, 1024, 1, 8192));
-        applyRatioPreset(field);
-      } else if (field === "frame_count" || field === "frame_length" || field === "batch_size") {
-        setWidgetValue(findWidget(node, "frame_count") ?? findWidget(node, "frame_length") ?? findWidget(node, "batch_size"), clampInt(numeric, 1, 1, 4096));
-      } else if (field === "start_x" || field === "start_y" || field === "end_x" || field === "end_y") {
-        setWidgetValue(findWidget(node, field), clampFloat(numeric, field.endsWith("y") ? 0.5 : field.startsWith("end") ? 1 : 0, -2, 3));
-      }
-      refresh();
-    }, listenerOptions);
-  }
-  for (const input of Array.from(root.querySelectorAll("input[data-ramp-color]"))) {
-    input.addEventListener("input", () => {
-      const channel = String(input.dataset.rampColor ?? "a");
-      const widgetName = channel === "b" ? "color_b" : "color_a";
-      const normalized = String(input.value || (channel === "b" ? "#000000" : "#ffffff"));
-      setWidgetStringValuesByName(node, widgetName, normalized);
-      syncDarkColorInputUI(input, normalized);
-      refresh();
-    }, listenerOptions);
-  }
-  for (const select of Array.from(root.querySelectorAll("select[data-ramp-select]"))) {
-    select.addEventListener("change", () => {
-      const kind = String(select.dataset.rampSelect ?? "");
-      const widgetName = kind === "shape" ? "ramp_shape" : "ramp_mode";
-      setWidgetStringValue(findWidget(node, widgetName), select.value);
-      refresh();
-    }, listenerOptions);
-  }
-  const invertButton = root.querySelector('button[data-ramp-toggle="invert"]');
-  invertButton?.addEventListener("click", (event) => {
-    event.preventDefault();
-    const next = !Boolean(findWidget(node, "invert")?.value);
-    setWidgetBooleanValue(findWidget(node, "invert"), next);
-    refresh();
-  }, listenerOptions);
-  ratioSelect?.addEventListener("change", () => {
-    const preset = String(ratioSelect.value ?? "custom");
-    if (preset !== "custom") {
-      applyRatioPreset("width");
-    }
-    refresh();
-  }, listenerOptions);
-  syncRampWidgets(node);
 }
 export {
   attachInteractions

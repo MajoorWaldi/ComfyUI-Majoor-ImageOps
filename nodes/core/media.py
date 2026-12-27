@@ -1,36 +1,45 @@
+"""One clip type for IMAGE batches and VIDEO inputs."""
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+from fractions import Fraction
+
 import torch
-from dataclasses import dataclass, field
-from typing import Optional, Dict, Any
 
-@dataclass
-class ImageOpsMedia:
-    """
-    A unified media object representing a batch of frames, optionally with audio and timing metadata.
-    This replaces the raw tensor transport to allow video streams to preserve FPS and audio.
-    """
+DEFAULT_FRAME_RATE = Fraction(24)
+
+
+@dataclass(frozen=True)
+class Clip:
+    """Frames as [B,H,W,C] plus what a VIDEO carries. `audio` is a ComfyUI AUDIO dict."""
+
     frames: torch.Tensor
-    fps: float = 24.0
-    audio: Optional[torch.Tensor] = None
-    sample_rate: int = 44100
-    metadata: Dict[str, Any] = field(default_factory=dict)
-
-    def __post_init__(self):
-        if self.frames is not None and not isinstance(self.frames, torch.Tensor):
-            raise TypeError(f"ImageOpsMedia frames must be a torch.Tensor, got {type(self.frames)}")
-        if self.audio is not None and not isinstance(self.audio, torch.Tensor):
-            raise TypeError(f"ImageOpsMedia audio must be a torch.Tensor, got {type(self.audio)}")
+    frame_rate: Fraction = DEFAULT_FRAME_RATE
+    audio: dict | None = None
+    metadata: dict | None = None
+    is_video: bool = False
 
     @property
-    def frame_count(self) -> int:
-        if self.frames is None:
-            return 0
-        return int(self.frames.shape[0])
+    def fps(self) -> float:
+        return float(self.frame_rate)
 
-    def clone(self) -> "ImageOpsMedia":
-        return ImageOpsMedia(
-            frames=self.frames.clone() if self.frames is not None else None,
-            fps=self.fps,
-            audio=self.audio.clone() if self.audio is not None else None,
-            sample_rate=self.sample_rate,
-            metadata=dict(self.metadata)
-        )
+    def with_frames(self, frames: torch.Tensor, **changes) -> "Clip":
+        return replace(self, frames=frames, **changes)
+
+
+def frame_rate(fps: float) -> Fraction:
+    return Fraction(fps).limit_denominator(1_000_000)
+
+
+def load_clip(media, name: str = "image", fps: float | None = None) -> Clip:
+    """Decode a VIDEO once, or wrap an IMAGE batch. A transparent video becomes RGBA frames."""
+    if media is None:
+        raise ValueError(f"'{name}' is not connected: plug an IMAGE or a VIDEO.")
+    if torch.is_tensor(media):
+        return Clip(media, DEFAULT_FRAME_RATE if fps is None else frame_rate(fps))
+    components = media.get_components()
+    frames = components.images
+    if components.alpha is not None and frames.shape[-1] == 3:
+        alpha = components.alpha.reshape(*frames.shape[:3], 1).to(frames)
+        frames = torch.cat([frames, alpha], dim=-1)
+    return Clip(frames, Fraction(components.frame_rate), components.audio, components.metadata, True)

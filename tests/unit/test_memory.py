@@ -6,7 +6,8 @@ import torch
 import types
 import sys
 
-from nodes.core.memory import MemoryBudgetError, check_budget, estimate_bytes
+from nodes.core import memory
+from nodes.core.memory import MemoryBudgetError, check_budget, compute_plan, estimate_bytes
 
 
 class TestEstimateBytes:
@@ -140,28 +141,15 @@ class TestComputeDevice:
         monkeypatch.setitem(sys.modules, "comfy.model_management", mm)
         return mm
 
-    def test_moves_when_working_set_fits(self, fake_mm):
-        from nodes.core.memory import to_compute_device
+    def test_chunk_follows_free_memory(self, fake_mm):
+        assert compute_plan(100, 1000, 4.0) == (torch.device("meta"), 32)
+        fake_mm.free = 50_000
+        assert compute_plan(100, 1000, 4.0) == (torch.device("meta"), 10)
 
-        assert to_compute_device(torch.zeros(2, 8, 8, 3), 4.0).device.type == "meta"
+    def test_frame_that_does_not_fit_runs_on_the_cpu(self, fake_mm):
+        fake_mm.free = 1000
+        assert compute_plan(100, 1000, 4.0) == (torch.device("cpu"), 1)
 
-    def test_stays_when_working_set_does_not_fit(self, fake_mm):
-        from nodes.core.memory import to_compute_device
-
-        fake_mm.free = 2 * 8 * 8 * 3 * 4 * 3
-        assert to_compute_device(torch.zeros(2, 8, 8, 3), 4.0).device.type == "cpu"
-
-    def test_env_override_keeps_input_device(self, fake_mm, monkeypatch):
-        from nodes.core import memory
-
+    def test_env_override(self, fake_mm, monkeypatch):
         monkeypatch.setattr(memory, "COMPUTE_DEVICE", "cpu")
-        assert memory.to_compute_device(torch.zeros(1, 4, 4, 3), 4.0).device.type == "cpu"
-
-    def test_no_comfy_keeps_input_device(self, monkeypatch):
-        from nodes.core.memory import to_compute_device, to_intermediate_device
-
-        monkeypatch.setitem(sys.modules, "comfy", None)
-        monkeypatch.setitem(sys.modules, "comfy.model_management", None)
-        tensor = torch.zeros(1, 4, 4, 3)
-        assert to_compute_device(tensor, 4.0) is tensor
-        assert to_intermediate_device(tensor) is tensor
+        assert compute_plan(2, 1000, 4.0) == (torch.device("cpu"), 2)

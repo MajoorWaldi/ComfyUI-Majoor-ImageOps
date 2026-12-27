@@ -36,7 +36,7 @@ LINKS = {
     },
     "ImageOpsDistort": {"displacement": ("ImageOpsNoise", "image")},
     "ImageOpsDefocus": {"depth": ("ImageOpsRamp", "image")},
-    "ImageOpsAppend": {"image_1": ("LoadImage", "IMAGE"), "image_2": ("ImageOpsNoise", "image")},
+    "ImageOpsAppend": {"clips.image_1": ("LoadImage", "IMAGE"), "clips.image_2": ("ImageOpsNoise", "image")},
     "ImageOpsFrameRange": {"image": ("ImageOpsAppend", "image")},
     "ImageOpsPreview": {"image": ("ImageOpsMerge", "image"), "image_b": ("LoadImage", "IMAGE")},
 }
@@ -46,7 +46,10 @@ OVERRIDES = {
     "ImageOpsColorAjust": {"contrast": 10, "saturation": 15},
     "ImageOpsTransform": {"rotate_deg": 8.0, "scale": 1.1},
     "ImageOpsCrop": {"width": 512, "height": 512, "crop_scale": 0.6},
-    "ImageOpsPreview": {"compare_mode": "wipe"},
+    "ImageOpsPadOut": {"canvas_width": 1024, "canvas_height": 1024, "image_scale": 0.75},
+    "ImageOpsPreview": {"view": "wipe"},
+    "ImageOpsAppend": {"still_frames": 24, "transition": "crossfade"},
+    "ImageOpsFrameRange": {"direction": "bounce"},
     "ImageOpsMaskConvert": {"reverse": True, "mask_source": "luma"},
     "ImageOpsConstant": {"width": SOURCE_SIZE, "height": SOURCE_SIZE},
     "ImageOpsRamp": {"width": SOURCE_SIZE, "height": SOURCE_SIZE},
@@ -65,8 +68,9 @@ OVERRIDES = {
     },
 }
 
-# ImageOpsComp builds its layer sockets in the UI, so they are not part of its schema.
+# Sockets the frontend adds: the layers of ImageOpsComp and the growing clip list of ImageOpsAppend.
 DYNAMIC_SOCKETS = {
+    "ImageOpsAppend": [(f"clips.image_{number}", "IMAGE,VIDEO", f"image_{number}") for number in (1, 2, 3)],
     "ImageOpsComp": [
         ("image_1", "IMAGE,VIDEO", "Images/Video 1"),
         ("mask_1", "MASK", None),
@@ -85,14 +89,14 @@ GROUPS = [
     ("IMAGE TEMPORAL AND TIMELINE", ["ImageOpsAppend", "ImageOpsFrameRange"]),
 ]
 
-NODE_SIZE = (470, 960)
+NODE_SIZE = (470, 1320)
 LOAD_IMAGE_SIZE = (340, 420)
 COLUMN_STEP = 520
-ROW_STEP = 1120
+ROW_STEP = 1480
 GROUP_PADDING = 60
 GROUP_TITLE_HEIGHT = 90
 
-WIDGET_TYPES = {"INT", "FLOAT", "STRING", "BOOLEAN", "COMBO", "COLOR", "CURVE", "COLORS"}
+WIDGET_TYPES = {"INT", "FLOAT", "STRING", "BOOLEAN", "COMBO", "COLOR", "CURVE", "COLORS", "VIDEO_EDIT"}
 CURVE_DEFAULT = {"points": [[0, 0], [1, 1]], "interpolation": "monotone_cubic"}
 
 LOAD_IMAGE_DEFINITION = {
@@ -157,6 +161,16 @@ def widget_values(node_type: str, definition: dict) -> dict[str, object]:
     assert set(overrides) <= set(values), f"{node_type}: overrides for unknown widgets {set(overrides) - set(values)}"
     values.update(overrides)
     return values
+
+
+def saved_values(node_type: str, definition: dict) -> list:
+    """Widget values in frontend order: the frontend adds a control_after_generate widget after every seed."""
+    row = []
+    for name, value in widget_values(node_type, definition).items():
+        row.append(value)
+        if name == "seed":
+            row.append("fixed")
+    return row
 
 
 def resolve_links(definitions: dict[str, dict]) -> dict[str, dict[str, tuple[str, str]]]:
@@ -273,7 +287,7 @@ def build_workflow(definitions: dict[str, dict], version: str, comfy_version: st
                 "ver": comfy_version if core else version,
                 "Node name for S&R": node_type,
             },
-            "widgets_values": [SOURCE_IMAGE, "image"] if core else list(widget_values(node_type, definition).values()),
+            "widgets_values": [SOURCE_IMAGE, "image"] if core else saved_values(node_type, definition),
         }
         if core:
             node["inputs"] = []

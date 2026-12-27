@@ -1,3 +1,5 @@
+import type { NodeState } from "../../types.js";
+
 export interface FitPlacement {
   dx: number;
   dy: number;
@@ -43,21 +45,6 @@ export function getFitPlacement(width: number, height: number, sourceWidth: numb
   return { dx, dy, drawWidth, drawHeight };
 }
 
-export function drawFitSource(
-  ctx: CanvasRenderingContext2D,
-  width: number,
-  height: number,
-  source: CanvasImageSource,
-  sourceWidth: number,
-  sourceHeight: number,
-  fit?: FitPlacement,
-): void {
-  const placement = fit ?? getFitPlacement(width, height, sourceWidth, sourceHeight);
-  ctx.clearRect(0, 0, width, height);
-  ctx.imageSmoothingEnabled = true;
-  ctx.drawImage(source, placement.dx, placement.dy, placement.drawWidth, placement.drawHeight);
-}
-
 /**
  * Traces the output canvas bounds. Only meaningful when those bounds differ
  * from the plain source fit (e.g. PadOut's padding) — the caller is
@@ -72,6 +59,22 @@ export function drawOutputBounds(ctx: CanvasRenderingContext2D, fit: FitPlacemen
   ctx.strokeRect(fit.dx + 0.5, fit.dy + 0.5, fit.drawWidth, fit.drawHeight);
   ctx.setLineDash([]);
   ctx.restore();
+}
+
+/** Pointer position in preview units (see NodeState.previewSize), before zoom and pan. */
+export function getPreviewPointer(st: NodeState, event: MouseEvent): { x: number; y: number } {
+  const rect = st.canvas!.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return { x: 0, y: 0 };
+  return {
+    x: (event.clientX - rect.left) * st.previewSize / rect.width,
+    y: (event.clientY - rect.top) * st.previewSize / rect.height,
+  };
+}
+
+/** Pointer position in the coordinates of the drawn picture and its handles. */
+export function getPreviewWorldPoint(st: NodeState, event: MouseEvent): { x: number; y: number } {
+  const point = getPreviewPointer(st, event);
+  return screenToWorld(point.x, point.y, st.previewZoom ?? 1, st.previewPanX ?? 0, st.previewPanY ?? 0, st.previewSize);
 }
 
 export function getCanvasPointer(canvas: HTMLCanvasElement, event: PointerEvent): { x: number; y: number } {

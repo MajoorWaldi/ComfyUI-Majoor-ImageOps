@@ -1,3 +1,9 @@
+import { drawPreviewScope, drawWipeLine, getViewLabel, isNode as isPreviewNode } from "../nodes/preview.js";
+import { placeVideoSurface, hideVideoSurface } from "./video-surface.js";
+import { renderPadOutCanvases, resolvePadOutGeometry } from "../ops/geometry/crop.js";
+import { transformMatrix } from "../ops/geometry/transform.js";
+import { syncVideoTransport } from "./video-playback.js";
+import { fixedPadOutGeometry } from "../nodes/pad-out.js";
 import { computeCropRect } from "../crop.js";
 import { getCompCanvasMetrics, isNode as isCompNode } from "../nodes/comp.js";
 import { cornerPinControlPoints, isNode as isCornerPinNode } from "../nodes/corner-pin.js";
@@ -9,31 +15,19 @@ import { drawRotoBounds, isNode as isRotoNode } from "../nodes/roto.js";
 import { drawOutputBounds, getFitPlacement } from "./geometry.js";
 import { getNativePreviewImage, hideNativeMediaPreview, showNativeMediaPreview } from "./media.js";
 import { ensureState, setInfo } from "./state.js";
-import { widgetNumber } from "./widgets.js";
+import { widgetNumber, widgetBoolean, widgetString } from "./widgets.js";
+const TRANSFORM_DEFAULTS = { scale: 1, scale_x: 1, scale_y: 1, pivot_x: 0.5, pivot_y: 0.5 };
 function drawTransformBounds(node, ctx, width, height, sourceWidth, sourceHeight) {
   if (String(node?.comfyClass ?? "") !== "ImageOpsTransform") return;
-  const tx = widgetNumber(node, "translate_x", 0);
-  const ty = widgetNumber(node, "translate_y", 0);
-  const rotDeg = widgetNumber(node, "rotate_deg", 0);
-  const scale = Math.max(0.01, widgetNumber(node, "scale", 1));
-  const rad = rotDeg * Math.PI / 180;
-  const cos = Math.cos(rad);
-  const sin = Math.sin(rad);
-  const cx = sourceWidth / 2;
-  const cy = sourceHeight / 2;
-  const corners = [
-    { x: 0, y: 0 },
-    { x: sourceWidth, y: 0 },
-    { x: sourceWidth, y: sourceHeight },
-    { x: 0, y: sourceHeight }
-  ].map((point) => {
-    const localX = (point.x - cx) * scale;
-    const localY = (point.y - cy) * scale;
-    return {
-      x: localX * cos - localY * sin + cx + tx,
-      y: localX * sin + localY * cos + cy + ty
-    };
-  });
+  const params = { flip: widgetString(node, "flip", "none") };
+  for (const name of ["translate_x", "translate_y", "rotate_deg", "scale", "scale_x", "scale_y", "skew_x", "skew_y", "pivot_x", "pivot_y"]) {
+    params[name] = widgetNumber(node, name, TRANSFORM_DEFAULTS[name] ?? 0);
+  }
+  const matrix = transformMatrix(sourceWidth, sourceHeight, params);
+  const corners = [[0, 0], [sourceWidth, 0], [sourceWidth, sourceHeight], [0, sourceHeight]].map(([x, y]) => ({
+    x: matrix[0] * x + matrix[1] * y + matrix[2],
+    y: matrix[3] * x + matrix[4] * y + matrix[5]
+  }));
   const fit = getFitPlacement(width, height, sourceWidth, sourceHeight);
   const scaleX = fit.drawWidth / Math.max(1, sourceWidth);
   const scaleY = fit.drawHeight / Math.max(1, sourceHeight);
@@ -277,17 +271,18 @@ function drawPadOutBounds(node, ctx, width, height, outputWidth, outputHeight, f
   if (!isPadOutNode(node)) return null;
   const snap = Math.max(1, Math.round(widgetNumber(node, "snap_to_multiple", 1)));
   const snapPad = (value) => snap <= 1 ? Math.max(0, Math.round(value)) : Math.max(0, Math.round(Math.round(value) / snap) * snap);
-  const padLeft = snapPad(widgetNumber(node, "pad_left", 0));
-  const padTop = snapPad(widgetNumber(node, "pad_top", 0));
-  const padRight = snapPad(widgetNumber(node, "pad_right", 0));
-  const padBottom = snapPad(widgetNumber(node, "pad_bottom", 0));
-  const sourceWidth = fixedSourceWidth > 0 ? fixedSourceWidth : Math.max(1, outputWidth - padLeft - padRight);
-  const sourceHeight = fixedSourceHeight > 0 ? fixedSourceHeight : Math.max(1, outputHeight - padTop - padBottom);
+  const fixed = fixedPadOutGeometry(node, fixedSourceWidth || outputWidth, fixedSourceHeight || outputHeight);
+  const padLeft = fixed?.padLeft ?? snapPad(widgetNumber(node, "pad_left", 0));
+  const padTop = fixed?.padTop ?? snapPad(widgetNumber(node, "pad_top", 0));
+  const padRight = fixed?.padRight ?? snapPad(widgetNumber(node, "pad_right", 0));
+  const padBottom = fixed?.padBottom ?? snapPad(widgetNumber(node, "pad_bottom", 0));
+  const sourceWidth = fixed?.sourceWidth ?? (fixedSourceWidth || Math.max(1, outputWidth - padLeft - padRight));
+  const sourceHeight = fixed?.sourceHeight ?? (fixedSourceHeight || Math.max(1, outputHeight - padTop - padBottom));
   const effectiveOutputWidth = sourceWidth + padLeft + padRight;
   const effectiveOutputHeight = sourceHeight + padTop + padBottom;
   const fit = getFitPlacement(width, height, effectiveOutputWidth, effectiveOutputHeight);
-  const scaleX = fit.drawWidth / Math.max(1, outputWidth);
-  const scaleY = fit.drawHeight / Math.max(1, outputHeight);
+  const scaleX = fit.drawWidth / Math.max(1, effectiveOutputWidth);
+  const scaleY = fit.drawHeight / Math.max(1, effectiveOutputHeight);
   const left = fit.dx + padLeft * scaleX;
   const top = fit.dy + padTop * scaleY;
   const innerWidth = sourceWidth * scaleX;
@@ -328,7 +323,12 @@ function drawPadOutBounds(node, ctx, width, height, outputWidth, outputHeight, f
   ctx.setLineDash([]);
   const mx = fit.dx + fit.drawWidth / 2;
   const my = fit.dy + fit.drawHeight / 2;
-  const outerHandles = [
+  const outerHandles = fixed ? [
+    { x: left, y: top },
+    { x: left + innerWidth, y: top },
+    { x: left, y: top + innerHeight },
+    { x: left + innerWidth, y: top + innerHeight }
+  ] : [
     { x: fit.dx, y: fit.dy },
     { x: mx, y: fit.dy },
     { x: fit.dx + fit.drawWidth, y: fit.dy },
@@ -338,7 +338,7 @@ function drawPadOutBounds(node, ctx, width, height, outputWidth, outputHeight, f
     { x: fit.dx, y: fit.dy + fit.drawHeight },
     { x: fit.dx, y: my }
   ];
-  ctx.fillStyle = "rgba(255, 255, 255, 0.95)";
+  ctx.fillStyle = fixed ? "rgba(98, 224, 255, 0.95)" : "rgba(255, 255, 255, 0.95)";
   for (const pt of outerHandles) {
     ctx.fillRect(pt.x - 4, pt.y - 4, 8, 8);
   }
@@ -423,13 +423,21 @@ function drawOutputSizePill(ctx, canvasSize, outputWidth, outputHeight) {
   const h = Math.max(1, Math.round(outputHeight));
   drawHudPill(ctx, canvasSize, "top-right", `${w} \xD7 ${h}`, OUTPUT_HUD_ACCENT);
 }
+function beginPreviewDraw(st, ctx, canvasSize) {
+  const canvas = st.canvas;
+  if (canvas.width !== canvasSize) canvas.width = canvasSize;
+  if (canvas.height !== canvasSize) canvas.height = canvasSize;
+  st.previewSize = canvas.offsetWidth || canvasSize;
+  const ratio = canvasSize / st.previewSize;
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  return st.previewSize;
+}
 function blit(node, st, source, canvasSize, sourceWidth, sourceHeight) {
   if (!st.canvas) return;
   hideNativeMediaPreview(st);
   const ctx = st.canvas.getContext("2d");
   if (!ctx) return;
-  if (st.canvas.width !== canvasSize) st.canvas.width = canvasSize;
-  if (st.canvas.height !== canvasSize) st.canvas.height = canvasSize;
+  const size = beginPreviewDraw(st, ctx, canvasSize);
   const imgEl = source;
   const vidEl = source;
   const canvasEl = source;
@@ -447,80 +455,47 @@ function blit(node, st, source, canvasSize, sourceWidth, sourceHeight) {
   );
   st.previewSourceWidth = resolvedWidth;
   st.previewSourceHeight = resolvedHeight;
-  const isNewSource = source !== st.previewLastSource;
   st.previewLastSource = source;
-  let padOutFit = null;
-  let padOutPl = 0, padOutPt = 0, padOutPr = 0, padOutPb = 0;
-  let padOutSw = 0, padOutSh = 0;
-  if (isPadOutNode(node)) {
-    const snap = Math.max(1, Math.round(widgetNumber(node, "snap_to_multiple", 1)));
-    const snapPad = (value) => snap <= 1 ? Math.max(0, Math.round(value)) : Math.max(0, Math.round(Math.round(value) / snap) * snap);
-    padOutPl = snapPad(widgetNumber(node, "pad_left", 0));
-    padOutPt = snapPad(widgetNumber(node, "pad_top", 0));
-    padOutPr = snapPad(widgetNumber(node, "pad_right", 0));
-    padOutPb = snapPad(widgetNumber(node, "pad_bottom", 0));
-    if (isNewSource) {
-      const srcW = Math.max(1, resolvedWidth - padOutPl - padOutPr);
-      const srcH = Math.max(1, resolvedHeight - padOutPt - padOutPb);
-      const opsW = source.width || canvasSize;
-      const opsH = source.height || canvasSize;
-      const srcAreaW = Math.max(1, opsW - padOutPl - padOutPr);
-      const srcAreaH = Math.max(1, opsH - padOutPt - padOutPb);
-      const srcAreaFit = getFitPlacement(srcAreaW, srcAreaH, srcW, srcH);
-      const vx = padOutPl + srcAreaFit.dx;
-      const vy = padOutPt + srcAreaFit.dy;
-      const vw = Math.max(1, srcAreaFit.drawWidth);
-      const vh = Math.max(1, srcAreaFit.drawHeight);
-      const srcCanvas = document.createElement("canvas");
-      srcCanvas.width = vw;
-      srcCanvas.height = vh;
-      srcCanvas.getContext("2d")?.drawImage(source, vx, vy, vw, vh, 0, 0, vw, vh);
-      st.padOutSourceCanvas = srcCanvas;
-      st.padOutSourceWidth = srcW;
-      st.padOutSourceHeight = srcH;
-    }
-    padOutSw = st.padOutSourceWidth ?? 0;
-    padOutSh = st.padOutSourceHeight ?? 0;
-    if (padOutSw > 0) {
-      padOutFit = getFitPlacement(
-        canvasSize,
-        canvasSize,
-        padOutSw + padOutPl + padOutPr,
-        padOutSh + padOutPt + padOutPb
-      );
-    }
-  }
-  const fit = getFitPlacement(canvasSize, canvasSize, resolvedWidth, resolvedHeight);
+  syncVideoTransport(node);
+  const padOutActive = isPadOutNode(node) && !widgetBoolean(node, "bypass", false);
+  const padOutSw = padOutActive ? st.padOutSourceWidth || resolvedWidth : 0;
+  const padOutSh = padOutActive ? st.padOutSourceHeight || resolvedHeight : 0;
+  const padGeometry = padOutActive ? resolvePadOutGeometry(padOutSw, padOutSh, node) : null;
+  const padOutFit = padGeometry ? getFitPlacement(size, size, padGeometry.outWidth, padGeometry.outHeight) : null;
+  const fit = getFitPlacement(size, size, resolvedWidth, resolvedHeight);
   st.fitGeometry = fit;
   const zoom = Math.max(0.35, st.previewZoom ?? 1);
   const panX = st.previewPanX ?? 0;
   const panY = st.previewPanY ?? 0;
   const hasTransform = zoom !== 1 || panX !== 0 || panY !== 0;
-  ctx.clearRect(0, 0, canvasSize, canvasSize);
+  ctx.clearRect(0, 0, size, size);
   if (hasTransform) {
     ctx.save();
-    ctx.translate(canvasSize / 2 + panX, canvasSize / 2 + panY);
+    ctx.translate(size / 2 + panX, size / 2 + panY);
     ctx.scale(zoom, zoom);
-    ctx.translate(-canvasSize / 2, -canvasSize / 2);
+    ctx.translate(-size / 2, -size / 2);
   }
   ctx.imageSmoothingEnabled = true;
-  if (padOutFit && st.padOutSourceCanvas && padOutSw > 0) {
-    const ow = padOutSw + padOutPl + padOutPr;
-    const oh = padOutSh + padOutPt + padOutPb;
-    const scX = padOutFit.drawWidth / Math.max(1, ow);
-    const scY = padOutFit.drawHeight / Math.max(1, oh);
-    ctx.fillStyle = "#000000";
-    ctx.fillRect(padOutFit.dx, padOutFit.dy, padOutFit.drawWidth, padOutFit.drawHeight);
-    ctx.drawImage(
-      st.padOutSourceCanvas,
-      padOutFit.dx + padOutPl * scX,
-      padOutFit.dy + padOutPt * scY,
-      padOutSw * scX,
-      padOutSh * scY
-    );
+  if (padOutFit) {
+    const rendered = renderPadOutCanvases(node, source, st.previewFrameIndex ?? 0, true, canvasSize, padOutSw, padOutSh);
+    ctx.drawImage(rendered.image, padOutFit.dx, padOutFit.dy, padOutFit.drawWidth, padOutFit.drawHeight);
   } else {
     ctx.drawImage(source, fit.dx, fit.dy, fit.drawWidth, fit.drawHeight);
   }
+  let nativeRect = null;
+  if (padOutFit && padGeometry && widgetString(node, "fill_mode", "constant") === "constant") {
+    const fixed = fixedPadOutGeometry(node, padOutSw, padOutSh);
+    const sw = fixed?.sourceWidth ?? padOutSw, sh = fixed?.sourceHeight ?? padOutSh;
+    nativeRect = {
+      x: padOutFit.dx + padGeometry.padLeft * padOutFit.drawWidth / padGeometry.outWidth,
+      y: padOutFit.dy + padGeometry.padTop * padOutFit.drawHeight / padGeometry.outHeight,
+      width: sw * padOutFit.drawWidth / padGeometry.outWidth,
+      height: sh * padOutFit.drawHeight / padGeometry.outHeight
+    };
+  }
+  if (!hasTransform && nativeRect && placeVideoSurface(node, nativeRect, size)) {
+    ctx.clearRect(nativeRect.x, nativeRect.y, nativeRect.width, nativeRect.height);
+  } else hideVideoSurface(node);
   if (isDrawNode(node)) {
     st.drawGeometry = {
       sourceWidth: resolvedWidth,
@@ -533,79 +508,29 @@ function blit(node, st, source, canvasSize, sourceWidth, sourceHeight) {
   } else {
     st.drawGeometry = null;
   }
-  st.cropGeometry = drawCropBounds(node, ctx, canvasSize, canvasSize, resolvedWidth, resolvedHeight);
-  st.rampGeometry = drawRampBounds(node, ctx, canvasSize, canvasSize, resolvedWidth, resolvedHeight);
-  st.cornerPinGeometry = drawCornerPinBounds(node, ctx, canvasSize, canvasSize, resolvedWidth, resolvedHeight);
-  st.rotoGeometry = drawRotoBounds(node, ctx, canvasSize, canvasSize, resolvedWidth, resolvedHeight, fit);
-  const effOW = padOutSw > 0 ? padOutSw + padOutPl + padOutPr : resolvedWidth;
-  const effOH = padOutSh > 0 ? padOutSh + padOutPt + padOutPb : resolvedHeight;
-  st.padOutGeometry = drawPadOutBounds(node, ctx, canvasSize, canvasSize, effOW, effOH, padOutSw, padOutSh);
-  drawTransformBounds(node, ctx, canvasSize, canvasSize, resolvedWidth, resolvedHeight);
-  drawCompBounds(node, ctx, canvasSize, canvasSize, st.compOutputWidth || resolvedWidth, st.compOutputHeight || resolvedHeight, st.compLayers);
+  st.cropGeometry = drawCropBounds(node, ctx, size, size, resolvedWidth, resolvedHeight);
+  st.rampGeometry = drawRampBounds(node, ctx, size, size, resolvedWidth, resolvedHeight);
+  st.cornerPinGeometry = drawCornerPinBounds(node, ctx, size, size, resolvedWidth, resolvedHeight);
+  st.rotoGeometry = drawRotoBounds(node, ctx, size, size, resolvedWidth, resolvedHeight, fit);
+  const effOW = padGeometry?.outWidth ?? resolvedWidth;
+  const effOH = padGeometry?.outHeight ?? resolvedHeight;
+  st.padOutGeometry = padOutActive ? drawPadOutBounds(node, ctx, size, size, effOW, effOH, padOutSw, padOutSh) : null;
+  drawTransformBounds(node, ctx, size, size, resolvedWidth, resolvedHeight);
+  drawCompBounds(node, ctx, size, size, st.compOutputWidth || resolvedWidth, st.compOutputHeight || resolvedHeight, st.compLayers);
   if (padOutFit) {
     drawOutputBounds(ctx, padOutFit);
-    drawOutputSizePill(ctx, canvasSize, effOW, effOH);
+    drawOutputSizePill(ctx, size, effOW, effOH);
   }
+  if (isPreviewNode(node)) drawWipeLine(node, ctx);
   if (hasTransform) ctx.restore();
-  drawFrameNumberOverlay(ctx, canvasSize, st.previewFrameIndex, st.previewFrameCount);
+  drawFrameNumberOverlay(ctx, size, st.previewFrameIndex, st.previewFrameCount);
+  if (isPreviewNode(node)) {
+    drawPreviewScope(node, ctx, size);
+    const label = getViewLabel(node);
+    if (label) drawHudPill(ctx, size, "top-left", label, COMPARE_HUD_ACCENT);
+  }
 }
 const COMPARE_HUD_ACCENT = "rgba(244,114,182,0.95)";
-function drawTopLeftBadge(ctx, canvasSize, label) {
-  drawHudPill(ctx, canvasSize, "top-left", label, COMPARE_HUD_ACCENT);
-}
-const BACKEND_COMPARE_LABELS = {
-  solo: "BACKEND",
-  diff: "DIFF (live vs backend)",
-  wipe: "LIVE \u2190 wipe \u2192 BACKEND"
-};
-function blitCompare(node, st, liveSource, otherSource, canvasSize, mode, wipeFraction, sourceWidth, sourceHeight, labels = BACKEND_COMPARE_LABELS) {
-  if (!st.canvas) return;
-  hideNativeMediaPreview(st);
-  const ctx = st.canvas.getContext("2d");
-  if (!ctx) return;
-  if (st.canvas.width !== canvasSize) st.canvas.width = canvasSize;
-  if (st.canvas.height !== canvasSize) st.canvas.height = canvasSize;
-  st.previewSourceWidth = sourceWidth;
-  st.previewSourceHeight = sourceHeight;
-  st.previewLastSource = liveSource;
-  const fit = getFitPlacement(canvasSize, canvasSize, sourceWidth, sourceHeight);
-  st.fitGeometry = fit;
-  ctx.clearRect(0, 0, canvasSize, canvasSize);
-  ctx.imageSmoothingEnabled = true;
-  if (mode === "backend") {
-    ctx.drawImage(otherSource, fit.dx, fit.dy, fit.drawWidth, fit.drawHeight);
-    drawTopLeftBadge(ctx, canvasSize, labels.solo);
-  } else if (mode === "diff") {
-    ctx.drawImage(otherSource, fit.dx, fit.dy, fit.drawWidth, fit.drawHeight);
-    ctx.save();
-    ctx.globalCompositeOperation = "difference";
-    ctx.drawImage(liveSource, fit.dx, fit.dy, fit.drawWidth, fit.drawHeight);
-    ctx.restore();
-    drawTopLeftBadge(ctx, canvasSize, labels.diff);
-  } else {
-    const fraction = Math.max(0, Math.min(1, wipeFraction));
-    const splitX = fit.dx + fit.drawWidth * fraction;
-    ctx.drawImage(liveSource, fit.dx, fit.dy, fit.drawWidth, fit.drawHeight);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(splitX, fit.dy, fit.dx + fit.drawWidth - splitX, fit.drawHeight);
-    ctx.clip();
-    ctx.drawImage(otherSource, fit.dx, fit.dy, fit.drawWidth, fit.drawHeight);
-    ctx.restore();
-    ctx.strokeStyle = "rgba(255,255,255,0.85)";
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(splitX, fit.dy);
-    ctx.lineTo(splitX, fit.dy + fit.drawHeight);
-    ctx.stroke();
-    ctx.fillStyle = "rgba(255,255,255,0.85)";
-    ctx.beginPath();
-    ctx.arc(splitX, fit.dy + fit.drawHeight / 2, 5, 0, Math.PI * 2);
-    ctx.fill();
-    drawTopLeftBadge(ctx, canvasSize, labels.wipe);
-  }
-  drawFrameNumberOverlay(ctx, canvasSize, st.previewFrameIndex, st.previewFrameCount);
-}
 function tryRenderNativePreview(node, st, canvasSize) {
   if (isCropNode(node) || isCompNode(node) || isDrawNode(node) || isPadOutNode(node) || isCornerPinNode(node) || isRampNode(node) || isRotoNode(node)) return false;
   if (st.nativeDirty) return false;
@@ -628,7 +553,6 @@ function tryRenderNativePreview(node, st, canvasSize) {
 }
 export {
   blit,
-  blitCompare,
   drawCompBounds,
   drawCornerPinBounds,
   drawCropBounds,

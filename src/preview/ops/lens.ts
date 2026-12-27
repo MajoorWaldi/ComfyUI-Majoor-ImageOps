@@ -1,270 +1,152 @@
 import type { ComfyNode } from "../../types.js";
-import { makeCanvas } from "../draw.js";
-import { boolAny, numAny, strAny } from "../graph.js";
+import { boolAny, inputConnected, numAny, strAny } from "../graph.js";
+import { diskRaster, gaussianRaster, luma, rasterOf, readRaster, sampleRaster, srgbToLinear, writeRaster } from "../shared/raster.js";
+import type { Raster } from "../shared/raster.js";
+import { proxyScale } from "../source.js";
 import { clamp01, hexToRgb01 } from "./color.js";
-import { grainRandom01 } from "./procedural.js";
-import { resolvePreviewMaskCanvas } from "./masks.js";
+import { fitCanvas } from "./geometry.js";
+import { renderMaskedEffectPreview } from "./masks.js";
 
-function smoothstep01(t: number): number {
-  const c = Math.max(0, Math.min(1, t));
-  return c * c * (3 - 2 * c);
+/** Depth slices on each side of the focus. The node takes its num_layers widget, up to 32. */
+const MAX_SLICES = 4;
+
+function smoothstep(low: number, high: number, value: number): number {
+  const t = clamp01((value - low) / (high - low));
+  return t * t * (3 - 2 * t);
 }
 
-export function renderVignetteCanvas(node: ComfyNode, source: HTMLCanvasElement, rawMask: HTMLCanvasElement | null, frameIndex: number): HTMLCanvasElement {
-  const width = source.width || 1;
-  const height = source.height || 1;
-  const output = makeCanvas(width, height);
-  const octx = output.getContext("2d", { willReadFrequently: true })!;
-  octx.drawImage(source, 0, 0, width, height);
-  const img = octx.getImageData(0, 0, width, height);
-  const data = img.data;
-
-  const amount = Math.max(0, Math.min(1, numAny(node, ["amount"], 0.5, frameIndex)));
-  if (amount <= 0) return output;
-  const size = numAny(node, ["size"], 1.0, frameIndex);
-  const softness = Math.max(1e-4, numAny(node, ["softness"], 0.6, frameIndex));
-  const centerX = numAny(node, ["center_x"], 0.5, frameIndex);
-  const centerY = numAny(node, ["center_y"], 0.5, frameIndex);
-  const [tr, tg, tb] = hexToRgb01(strAny(node, ["color"], "#000000", frameIndex));
-  const aspect = width / Math.max(1, height);
-  const inner = Math.max(0, size - softness);
-  const outer = Math.max(size, inner + 1e-4);
-  const mask = resolvePreviewMaskCanvas(node, source, rawMask, frameIndex);
-  const maskData = mask?.getContext("2d", { willReadFrequently: true })?.getImageData(0, 0, width, height).data ?? null;
-
-  for (let y = 0; y < height; y++) {
-    const ny = height > 1 ? y / (height - 1) : 0;
-    for (let x = 0; x < width; x++) {
-      const nx = width > 1 ? x / (width - 1) : 0;
-      const i = (y * width + x) * 4;
-      const weight = maskData ? maskData[i + 3] / 255 : 1;
-      if (weight <= 0) continue;
-      const dx = aspect >= 1 ? (nx - centerX) * aspect : nx - centerX;
-      const dy = aspect >= 1 ? ny - centerY : (ny - centerY) / Math.max(1e-6, aspect);
-      const dist = Math.hypot(dx, dy);
-      const t = smoothstep01((dist - inner) / (outer - inner));
-      const falloff = t * amount * weight;
-      if (falloff <= 0) continue;
-      data[i] = Math.round((data[i] / 255 * (1 - falloff) + tr * falloff) * 255);
-      data[i + 1] = Math.round((data[i + 1] / 255 * (1 - falloff) + tg * falloff) * 255);
-      data[i + 2] = Math.round((data[i + 2] / 255 * (1 - falloff) + tb * falloff) * 255);
-    }
-  }
-
-  octx.putImageData(img, 0, 0);
-  return output;
-}
-
-export function renderChromaticAberrationCanvas(node: ComfyNode, source: HTMLCanvasElement, rawMask: HTMLCanvasElement | null, frameIndex: number): HTMLCanvasElement {
-  const width = source.width || 1;
-  const height = source.height || 1;
-  const output = makeCanvas(width, height);
-  const octx = output.getContext("2d", { willReadFrequently: true })!;
-  octx.drawImage(source, 0, 0, width, height);
-
-  const amount = numAny(node, ["amount"], 2.0, frameIndex);
-  if (amount === 0) return output;
-  const centerX = numAny(node, ["center_x"], 0.5, frameIndex);
-  const centerY = numAny(node, ["center_y"], 0.5, frameIndex);
-  const cxPx = centerX * Math.max(0, width - 1);
-  const cyPx = centerY * Math.max(0, height - 1);
-  const halfDiag = Math.hypot(width / 2, height / 2) || 1;
-  const k = amount / halfDiag;
-
-  const src = octx.getImageData(0, 0, width, height);
-  const srcData = src.data;
-  const out = octx.createImageData(width, height);
-  const outData = out.data;
-  const mask = resolvePreviewMaskCanvas(node, source, rawMask, frameIndex);
-  const maskData = mask?.getContext("2d", { willReadFrequently: true })?.getImageData(0, 0, width, height).data ?? null;
-
-  const sampleChannel = (sx: number, sy: number, channel: number): number => {
-    const cx = Math.max(0, Math.min(width - 1, sx));
-    const cy = Math.max(0, Math.min(height - 1, sy));
-    const x0 = Math.floor(cx);
-    const y0 = Math.floor(cy);
-    const x1 = Math.min(width - 1, x0 + 1);
-    const y1 = Math.min(height - 1, y0 + 1);
-    const tx = cx - x0;
-    const ty = cy - y0;
-    const p00 = srcData[(y0 * width + x0) * 4 + channel];
-    const p10 = srcData[(y0 * width + x1) * 4 + channel];
-    const p01 = srcData[(y1 * width + x0) * 4 + channel];
-    const p11 = srcData[(y1 * width + x1) * 4 + channel];
-    return (p00 * (1 - tx) + p10 * tx) * (1 - ty) + (p01 * (1 - tx) + p11 * tx) * ty;
-  };
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const i = (y * width + x) * 4;
-      const weight = maskData ? maskData[i + 3] / 255 : 1;
-      if (weight <= 0) {
-        outData[i] = srcData[i];
-        outData[i + 1] = srcData[i + 1];
-        outData[i + 2] = srcData[i + 2];
-        outData[i + 3] = srcData[i + 3];
-        continue;
-      }
-      const rx = (x - cxPx) * (1 + k) + cxPx;
-      const ry = (y - cyPx) * (1 + k) + cyPx;
-      const bx = (x - cxPx) * (1 - k) + cxPx;
-      const by = (y - cyPx) * (1 - k) + cyPx;
-      const r = sampleChannel(rx, ry, 0);
-      const bch = sampleChannel(bx, by, 2);
-      outData[i] = Math.round(srcData[i] * (1 - weight) + r * weight);
-      outData[i + 1] = srcData[i + 1];
-      outData[i + 2] = Math.round(srcData[i + 2] * (1 - weight) + bch * weight);
-      outData[i + 3] = srcData[i + 3];
-    }
-  }
-
-  octx.putImageData(out, 0, 0);
-  return output;
-}
-
-export function renderBloomCanvas(node: ComfyNode, source: HTMLCanvasElement, rawMask: HTMLCanvasElement | null, frameIndex: number): HTMLCanvasElement {
-  const width = source.width || 1;
-  const height = source.height || 1;
-  const output = makeCanvas(width, height);
-  const octx = output.getContext("2d", { willReadFrequently: true })!;
-  octx.drawImage(source, 0, 0, width, height);
-
-  const threshold = numAny(node, ["threshold"], 0.8, frameIndex);
-  const intensity = Math.max(0, numAny(node, ["intensity"], 0.5, frameIndex));
-  const radius = Math.max(0, Math.round(numAny(node, ["radius"], 12, frameIndex)));
-  if (intensity <= 0) return output;
-
-  const img = octx.getImageData(0, 0, width, height);
-  const data = img.data;
-
-  const bright = makeCanvas(width, height);
-  const bctx = bright.getContext("2d", { willReadFrequently: true })!;
-  const brightImg = bctx.createImageData(width, height);
-  const brightData = brightImg.data;
-  for (let i = 0; i < data.length; i += 4) {
-    brightData[i] = Math.max(0, data[i] - threshold * 255);
-    brightData[i + 1] = Math.max(0, data[i + 1] - threshold * 255);
-    brightData[i + 2] = Math.max(0, data[i + 2] - threshold * 255);
-    brightData[i + 3] = 255;
-  }
-  bctx.putImageData(brightImg, 0, 0);
-
-  // Canvas's native CSS blur filter approximates the backend's gaussian glow
-  // cheaply enough for a live preview.
-  const glow = makeCanvas(width, height);
-  const gctx = glow.getContext("2d", { willReadFrequently: true })!;
-  gctx.filter = radius > 0 ? `blur(${radius}px)` : "none";
-  gctx.drawImage(bright, 0, 0, width, height);
-  gctx.filter = "none";
-  const glowData = gctx.getImageData(0, 0, width, height).data;
-  const mask = resolvePreviewMaskCanvas(node, source, rawMask, frameIndex);
-  const maskData = mask?.getContext("2d", { willReadFrequently: true })?.getImageData(0, 0, width, height).data ?? null;
-
-  for (let i = 0; i < data.length; i += 4) {
-    const weight = maskData ? maskData[i + 3] / 255 : 1;
-    if (weight <= 0) continue;
-    data[i] = Math.min(255, Math.round(data[i] + glowData[i] * intensity * weight));
-    data[i + 1] = Math.min(255, Math.round(data[i + 1] + glowData[i + 1] * intensity * weight));
-    data[i + 2] = Math.min(255, Math.round(data[i + 2] + glowData[i + 2] * intensity * weight));
-  }
-
-  octx.putImageData(img, 0, 0);
-  return output;
+function isLinear(node: ComfyNode, frameIndex: number): boolean {
+  return strAny(node, ["working_space"], "linear", frameIndex) === "linear";
 }
 
 export function vignette(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, inputs: HTMLCanvasElement[] = [], frameIndex: number = 0): HTMLCanvasElement {
-  const source = inputs[0] ?? ctx.canvas;
-  return renderVignetteCanvas(node, source, inputs[1] ?? null, frameIndex);
+  return renderMaskedEffectPreview(node, inputs[0] ?? ctx.canvas, inputs[1] ?? null, (source) => {
+    const picture = readRaster(source, { premultiply: false });
+    const { width, height, data } = picture;
+    const amount = numAny(node, ["amount"], 0.5, frameIndex);
+    const outer = Math.max(1e-4, numAny(node, ["size"], 1, frameIndex));
+    const inner = Math.max(0, outer - numAny(node, ["softness"], 0.6, frameIndex));
+    const centerX = numAny(node, ["center_x"], 0.5, frameIndex) * width - 0.5;
+    const centerY = numAny(node, ["center_y"], 0.5, frameIndex) * height - 0.5;
+    const tint = hexToRgb01(strAny(node, ["color"], "#000000", frameIndex));
+    const short = Math.min(width, height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const index = (y * width + x) * 4;
+        const falloff = smoothstep(inner, Math.max(outer, inner + 1e-4), Math.hypot(x - centerX, y - centerY) / short) * amount;
+        for (let c = 0; c < 3; c++) data[index + c] += (tint[c] - data[index + c]) * falloff;
+      }
+    }
+    return writeRaster(picture, { premultiplied: false });
+  }, frameIndex);
 }
 
 export function chromaticAberration(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, inputs: HTMLCanvasElement[] = [], frameIndex: number = 0): HTMLCanvasElement {
-  const source = inputs[0] ?? ctx.canvas;
-  return renderChromaticAberrationCanvas(node, source, inputs[1] ?? null, frameIndex);
+  return renderMaskedEffectPreview(node, inputs[0] ?? ctx.canvas, inputs[1] ?? null, (source) => {
+    const picture = readRaster(source);
+    const { width, height } = picture;
+    const out = readRaster(source, { premultiply: false });
+    const shift = numAny(node, ["amount"], 2, frameIndex) * proxyScale(source) / (Math.hypot(width, height) / 2);
+    const centerX = numAny(node, ["center_x"], 0.5, frameIndex) * width;
+    const centerY = numAny(node, ["center_y"], 0.5, frameIndex) * height;
+    const sample = new Float32Array(4);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const index = (y * width + x) * 4;
+        for (const [channel, scale] of [[0, 1 - shift], [2, 1 + shift]]) {
+          sampleRaster(picture, (x + 0.5 - centerX) * scale + centerX, (y + 0.5 - centerY) * scale + centerY, "bilinear", "border", sample, 0);
+          out.data[index + channel] = sample[3] > 1e-6 ? sample[channel] / sample[3] : 0;
+        }
+      }
+    }
+    return writeRaster(out, { premultiplied: false });
+  }, frameIndex);
 }
 
 export function bloom(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, inputs: HTMLCanvasElement[] = [], frameIndex: number = 0): HTMLCanvasElement {
-  const source = inputs[0] ?? ctx.canvas;
-  return renderBloomCanvas(node, source, inputs[1] ?? null, frameIndex);
+  return renderMaskedEffectPreview(node, inputs[0] ?? ctx.canvas, inputs[1] ?? null, (source) => {
+    const linear = isLinear(node, frameIndex);
+    const threshold = numAny(node, ["threshold"], 0.8, frameIndex);
+    const level = linear ? srgbToLinear(threshold) : threshold;
+    const intensity = numAny(node, ["intensity"], 0.5, frameIndex);
+    const radius = Math.round(numAny(node, ["radius"], 12, frameIndex)) * proxyScale(source);
+
+    const highlights = readRaster(source, { linear });
+    for (let index = 0; index < highlights.data.length; index += 4) {
+      const peak = Math.max(highlights.data[index], highlights.data[index + 1], highlights.data[index + 2]);
+      const kept = Math.max(0, (peak - level) / Math.max(peak, 1e-6));
+      for (let c = 0; c < 3; c++) highlights.data[index + c] *= kept;
+    }
+    const glow = gaussianRaster(highlights, radius / 3).data;
+    const picture = readRaster(source, { linear, premultiply: false });
+    for (let index = 0; index < glow.length; index++) {
+      if ((index & 3) < 3) picture.data[index] += glow[index] * intensity;
+    }
+    return writeRaster(picture, { linear, premultiplied: false });
+  }, frameIndex);
 }
 
 /**
- * Cheap live-preview approximation of the backend's depth-layered bokeh:
- * a handful of CSS gaussian-blur bands interpolated by per-pixel depth. It
- * ignores bokeh_shape and the highlight bloom (canvas has no native shaped
- * blur) — the real shaped/glowing bokeh only exists once the backend runs.
+ * Port of defocus() in nodes/defocus.py: depth slices blurred with their own
+ * coverage and composited from far to near. The aperture is always a disk here.
  */
-export function renderDefocusCanvas(node: ComfyNode, source: HTMLCanvasElement, depth: HTMLCanvasElement | null, rawMask: HTMLCanvasElement | null, frameIndex: number): HTMLCanvasElement {
-  const width = source.width || 1;
-  const height = source.height || 1;
-  const output = makeCanvas(width, height);
-  const octx = output.getContext("2d", { willReadFrequently: true })!;
-  octx.drawImage(source, 0, 0, width, height);
-  if (!depth) return output;
-
-  const maxRadius = Math.max(0, Math.round(numAny(node, ["max_blur_radius"], 24, frameIndex)));
-  if (maxRadius <= 0) return output;
-  const focusDistance = numAny(node, ["focus_distance"], 0.5, frameIndex);
-  const focusRange = Math.min(0.99, Math.max(0, numAny(node, ["focus_range"], 0.05, frameIndex)));
-  const invertDepth = boolAny(node, ["invert_depth"], false, frameIndex);
-
-  const dctx = makeCanvas(width, height).getContext("2d", { willReadFrequently: true })!;
-  dctx.drawImage(depth, 0, 0, width, height);
-  const depthData = dctx.getImageData(0, 0, width, height).data;
-
-  const BANDS = 4;
-  const bandRadii = Array.from({ length: BANDS }, (_, i) => Math.round((i / (BANDS - 1)) * maxRadius));
-  const bandData = bandRadii.map((r) => {
-    if (r <= 0) return octx.getImageData(0, 0, width, height).data;
-    const band = makeCanvas(width, height);
-    const bctx = band.getContext("2d", { willReadFrequently: true })!;
-    bctx.filter = `blur(${r}px)`;
-    bctx.drawImage(source, 0, 0, width, height);
-    bctx.filter = "none";
-    return bctx.getImageData(0, 0, width, height).data;
-  });
-
-  const mask = resolvePreviewMaskCanvas(node, source, rawMask, frameIndex);
-  const maskData = mask?.getContext("2d", { willReadFrequently: true })?.getImageData(0, 0, width, height).data ?? null;
-
-  const img = octx.getImageData(0, 0, width, height);
-  const data = img.data;
-  const step = maxRadius / (BANDS - 1) || 1;
-
-  for (let i = 0; i < data.length; i += 4) {
-    const weight = maskData ? maskData[i + 3] / 255 : 1;
-    if (weight <= 0) continue;
-    let depthValue = depthData[i] / 255;
-    if (invertDepth) depthValue = 1 - depthValue;
-    const coc = Math.max(0, Math.abs(depthValue - focusDistance) - focusRange) / Math.max(1e-3, 1 - focusRange);
-    const radius = Math.min(maxRadius, coc * maxRadius);
-    const pos = Math.min(BANDS - 1, radius / step);
-    const lo = Math.floor(pos);
-    const hi = Math.min(BANDS - 1, lo + 1);
-    const frac = pos - lo;
-    for (let c = 0; c < 3; c++) {
-      const blended = bandData[lo][i + c] * (1 - frac) + bandData[hi][i + c] * frac;
-      data[i + c] = Math.round(data[i + c] * (1 - weight) + blended * weight);
+function defocusRaster(picture: Raster, field: Float32Array, radius: number, slices: number, threshold: number, boost: number): Raster {
+  const { width, height, data } = picture;
+  const out = rasterOf(width, height);
+  const coverage = new Float32Array(width * height);
+  for (let slice = slices - 1; slice > -slices; slice--) {
+    const fraction = Math.abs(slice) / (slices - 1);
+    let layer = rasterOf(width, height);
+    let matte = rasterOf(width, height);
+    let used = false;
+    for (let pixel = 0; pixel < field.length; pixel++) {
+      const weight = 1 - Math.abs(field[pixel] * (slices - 1) - slice);
+      if (weight <= 0) continue;
+      used = true;
+      const index = pixel * 4;
+      const alpha = data[index + 3];
+      for (let c = 0; c < 3; c++) layer.data[index + c] = (data[index + c] + Math.max(0, data[index + c] - threshold * alpha) * boost * fraction) * weight;
+      layer.data[index + 3] = alpha * weight;
+      matte.data[index + 3] = weight;
+    }
+    if (!used) continue;
+    layer = diskRaster(layer, fraction * radius);
+    matte = diskRaster(matte, fraction * radius);
+    for (let pixel = 0; pixel < field.length; pixel++) {
+      const index = pixel * 4;
+      const under = 1 - clamp01(matte.data[index + 3]);
+      for (let c = 0; c < 4; c++) out.data[index + c] = layer.data[index + c] + out.data[index + c] * under;
+      coverage[pixel] = 1 - under + coverage[pixel] * under;
     }
   }
-
-  octx.putImageData(img, 0, 0);
-  return output;
+  for (let index = 0; index < out.data.length; index++) out.data[index] /= Math.max(1e-4, coverage[index >> 2]);
+  return out;
 }
 
 export function defocus(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, inputs: HTMLCanvasElement[] = [], frameIndex: number = 0): HTMLCanvasElement {
-  // Input schema order is image, depth, shape_texture, mask; shape_texture is
-  // only consumed by the real backend blur (see renderDefocusCanvas's doc
-  // comment), so it's skipped here but still needs to advance the cursor.
   const source = inputs[0] ?? ctx.canvas;
-  const depthConnected = (node.inputs?.[1]?.link ?? null) != null;
-  const shapeConnected = (node.inputs?.[2]?.link ?? null) != null;
-  const maskConnected = (node.inputs?.[3]?.link ?? null) != null;
-  let cursor = 1;
-  const depth = depthConnected ? (inputs[cursor++] ?? null) : null;
-  if (shapeConnected) cursor++;
-  const mask = maskConnected ? (inputs[cursor] ?? null) : null;
-  return renderDefocusCanvas(node, source, depth, mask, frameIndex);
-}
+  const depth = inputConnected(node, "depth") ? inputs[1] : null;
+  const rawMask = inputConnected(node, "mask") && inputs.length > 1 ? inputs[inputs.length - 1] : null;
+  const radius = Math.round(numAny(node, ["max_blur_radius"], 24, frameIndex)) * proxyScale(source);
+  if (!depth || radius <= 0) return source;
 
+  return renderMaskedEffectPreview(node, source, rawMask, () => {
+    const linear = isLinear(node, frameIndex);
+    const focus = numAny(node, ["focus_distance"], 0.5, frameIndex);
+    const range = numAny(node, ["focus_range"], 0.05, frameIndex);
+    const invertDepth = boolAny(node, ["invert_depth"], false, frameIndex);
+    const threshold = numAny(node, ["highlight_threshold"], 0.8, frameIndex);
+    const slices = Math.max(2, Math.min(MAX_SLICES, Math.round(numAny(node, ["num_layers"], MAX_SLICES, frameIndex))));
+    const depthData = readRaster(fitCanvas(depth, source.width, source.height), { premultiply: false }).data;
+    const field = new Float32Array(source.width * source.height);
+    for (let pixel = 0; pixel < field.length; pixel++) {
+      const z = luma(depthData[pixel * 4], depthData[pixel * 4 + 1], depthData[pixel * 4 + 2]);
+      const distance = (invertDepth ? 1 - z : z) - focus;
+      field[pixel] = Math.sign(distance) * clamp01((Math.abs(distance) - range) / (1 - range));
+    }
+    const boost = numAny(node, ["highlight_boost"], 0, frameIndex);
+    return writeRaster(defocusRaster(readRaster(source, { linear }), field, radius, slices, linear ? srgbToLinear(threshold) : threshold, boost), { linear });
+  }, frameIndex);
+}
 
 export const lensOps = { vignette, chromaticAberration, bloom, defocus };

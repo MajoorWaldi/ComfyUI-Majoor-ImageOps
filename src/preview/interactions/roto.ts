@@ -1,3 +1,4 @@
+import { mediaInputIndex } from "../shared/video-edit.js";
 import type { ComfyNode, NodeInteractionContext, RotoDraft, RotoDrag, RotoPreviewGeometry } from "../../types.js";
 import { detectSource, getUpstreamNodes } from "../core/graph.js";
 import { getUpstreamVideoFps, getUpstreamVideoTiming } from "../core/video.js";
@@ -7,10 +8,13 @@ import {
   getSelectedShape,
   isNode,
   rotoFromCanvas,
+  rotoShapeLabel,
   rotoToCanvas,
   syncRotoControls,
+  TOOLS,
 } from "../nodes/roto.js";
-import { getCanvasPointer, screenToWorld } from "../shared/geometry.js";
+import { findTimeline, seekTimeline, setTimelinePlaying } from "../shared/timeline-clock.js";
+import { getPreviewWorldPoint } from "../shared/geometry.js";
 import {
   addKey,
   adjacentKeyFrame,
@@ -35,7 +39,7 @@ import {
   type RotoPoint,
   type RotoShape,
 } from "../shared/roto-shapes.js";
-import { findWidget, setWidgetStringValue, widgetNumber, widgetString } from "../shared/widgets.js";
+import { addControl, findWidget, setWidgetStringValue, widgetNumber, widgetString } from "../shared/widgets.js";
 
 const HIT_POINT = 9;
 const HIT_HANDLE = 8;
@@ -52,10 +56,9 @@ function clonePts(pts: RotoPoint[]): RotoPoint[] {
 export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext): void {
   if (!isNode(node)) return;
   const st = node.__imageops_state ?? null;
-  if (!st?.canvas || st.rotoHooked || !st.rotoUi) return;
+  if (!st?.canvas || st.rotoHooked) return;
   st.rotoHooked = true;
   const canvas = st.canvas;
-  const ui = st.rotoUi;
   const rs = getRotoState(node);
   const listenerOptions = st._abortController?.signal ? { signal: st._abortController.signal } : undefined;
 
@@ -65,7 +68,7 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
   const geometry = (): RotoPreviewGeometry | null => st.rotoGeometry ?? null;
   const unit = () => 1 / Math.max(0.35, st.previewZoom ?? 1);
 
-  const frameCount = () => Math.max(getUpstreamVideoTiming(node, 0).frameCount || 0, Number(st.previewFrameCount) || 0, 1);
+  const frameCount = () => Math.max(getUpstreamVideoTiming(node, mediaInputIndex(node)).frameCount || 0, Number(st.previewFrameCount) || 0, 1);
   let refreshPending = false;
   const refresh = () => {
     syncRotoControls(node, frameCount());
@@ -110,7 +113,10 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
   // Hold pauses the upstream videos on the frame being edited instead of following playback.
   const setHold = (index: number | null) => {
     rs.hold = index == null ? null : Math.max(0, Math.round(index));
-    const fps = getUpstreamVideoFps(node, 0) || 24;
+    const timeline = findTimeline(node);
+    if (timeline && rs.hold != null) seekTimeline(timeline, rs.hold);
+    else if (timeline) setTimelinePlaying(timeline, true);
+    const fps = getUpstreamVideoFps(node, mediaInputIndex(node)) || 24;
     forEachUpstream((upstream) => {
       upstream.__imageops_media?.staticRenderCache?.clear();
       if (detectSource(upstream)?.kind !== "video") return;
@@ -137,10 +143,7 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
     refresh();
   };
 
-  const worldPoint = (event: PointerEvent | MouseEvent): World => {
-    const raw = getCanvasPointer(canvas, event as PointerEvent);
-    return screenToWorld(raw.x, raw.y, st.previewZoom ?? 1, st.previewPanX ?? 0, st.previewPanY ?? 0, canvas.width);
-  };
+  const worldPoint = (event: PointerEvent | MouseEvent) => getPreviewWorldPoint(st, event);
   const normalized = (event: PointerEvent | MouseEvent): { world: World; norm: number[] } | null => {
     const g = geometry();
     if (!g) return null;
@@ -445,7 +448,6 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
     if (target != null) setHold(target - Math.round(widgetNumber(node, "frame_offset", 0)));
   };
 
-  const tools: Record<string, string> = { v: "select", b: "bezier", e: "ellipse", r: "rect", f: "free" };
   canvas.addEventListener("keydown", (event) => {
     const key = event.key.toLowerCase();
     const handled = () => {
@@ -481,9 +483,9 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
       } else {
         select(null);
       }
-    } else if (tools[key]) {
+    } else if (TOOLS[key]) {
       handled();
-      setTool(tools[key]);
+      setTool(TOOLS[key]);
     } else if (key === "k") {
       handled();
       setKey();
@@ -496,14 +498,6 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
     }
   }, listenerOptions);
 
-  for (const [id, button] of Object.entries(ui.toolButtons)) button.addEventListener("click", () => setTool(id), listenerOptions);
-  ui.shapeSelect.addEventListener("change", () => select(ui.shapeSelect.value || null), listenerOptions);
-  ui.opSelect.addEventListener("change", () => editSelected((shape) => {
-    shape.op = ui.opSelect.value as RotoShape["op"];
-  }), listenerOptions);
-  ui.visibleButton.addEventListener("click", () => editSelected((shape) => {
-    shape.visible = !shape.visible;
-  }), listenerOptions);
   const moveShape = (delta: number) => editSelected((shape, doc) => {
     const from = doc.shapes.indexOf(shape);
     const to = from + delta;
@@ -511,54 +505,50 @@ export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext)
     doc.shapes.splice(from, 1);
     doc.shapes.splice(to, 0, shape);
   });
-  ui.upButton.addEventListener("click", () => moveShape(1), listenerOptions);
-  ui.downButton.addEventListener("click", () => moveShape(-1), listenerOptions);
-  ui.deleteShapeButton.addEventListener("click", deleteSelectedShape, listenerOptions);
-
-  const bindParam = (inputs: HTMLInputElement[], apply: (shape: RotoShape, value: number) => void) => {
-    let gesture = false;
-    for (const input of inputs) {
-      input.addEventListener("input", () => {
-        const value = Number(input.value);
-        if (!Number.isFinite(value)) return;
-        const doc = readDoc();
-        const shape = getSelectedShape(node, doc);
-        if (!shape) return;
-        if (!gesture) {
-          pushUndo();
-          gesture = true;
-        }
-        apply(shape, value);
-        write(doc);
-      }, listenerOptions);
-      input.addEventListener("change", () => {
-        gesture = false;
-      }, listenerOptions);
-    }
+  // A slider calls back on every step of a drag, which counts as one undo.
+  let lastEdit = { target: "", time: 0 };
+  const editParam = (name: "feather" | "opacity", value: number) => {
+    const doc = readDoc();
+    const shape = getSelectedShape(node, doc);
+    if (!shape) return;
+    const target = `${shape.id}:${name}`;
+    const now = performance.now();
+    if (lastEdit.target !== target || now - lastEdit.time > 700) pushUndo();
+    lastEdit = { target, time: now };
+    shape[name] = value;
+    write(doc);
   };
-  bindParam([ui.featherRange, ui.featherNumber], (shape, value) => {
-    shape.feather = Math.max(0, value);
-  });
-  bindParam([ui.opacityRange, ui.opacityNumber], (shape, value) => {
-    shape.opacity = Math.min(1, Math.max(0, value));
-  });
 
-  for (const input of [ui.frameRange, ui.frameNumber]) {
-    input.addEventListener("input", () => {
-      const value = Number(input.value);
-      if (Number.isFinite(value)) setHold(value);
-    }, listenerOptions);
-  }
-  ui.holdButton.addEventListener("click", () => rs.hold == null ? ensureHold() : setHold(null), listenerOptions);
-  ui.setKeyButton.addEventListener("click", setKey, listenerOptions);
-  ui.delKeyButton.addEventListener("click", () => editSelected((shape) => {
+  const control = (type: "button" | "combo" | "slider" | "toggle", name: string, label: string, options: Record<string, unknown>, onChange: (value: any) => void) => {
+    addControl(node, { type, name, label, options, value: type === "toggle", before: "feather" }, onChange);
+  };
+  control("combo", "tool", "tool", { values: Object.values(TOOLS) }, setTool);
+  control("combo", "shape", "shape", { values: ["none"] }, (label: string) => {
+    const doc = readDoc();
+    select(doc.shapes.find((shape) => rotoShapeLabel(doc, shape) === label)?.id ?? null);
+  });
+  control("combo", "shape_operation", "operation", { values: ["add", "subtract", "intersect"] }, (op: RotoShape["op"]) => editSelected((shape) => {
+    shape.op = op;
+  }));
+  control("toggle", "shape_visible", "shape visible", {}, (visible: boolean) => editSelected((shape) => {
+    shape.visible = visible;
+  }));
+  control("slider", "shape_feather", "shape feather", { min: 0, max: 128, step2: 0.5, precision: 1 }, (value: number) => editParam("feather", value));
+  control("slider", "shape_opacity", "shape opacity", { min: 0, max: 1, step2: 0.01, precision: 2 }, (value: number) => editParam("opacity", value));
+  control("button", "shape_up", "Move shape up", {}, () => moveShape(1));
+  control("button", "shape_down", "Move shape down", {}, () => moveShape(-1));
+  control("button", "delete_shape", "Delete shape", {}, deleteSelectedShape);
+  control("toggle", "hold_frame", "hold frame", { on: "held", off: "live" }, (held: boolean) => held ? ensureHold() : setHold(null));
+  control("slider", "frame", "frame", { min: 0, max: 1, step2: 1, precision: 0 }, setHold);
+  control("button", "set_key", "Set key", {}, setKey);
+  control("button", "delete_key", "Delete key", {}, () => editSelected((shape) => {
     removeKey(shape, keyFrame());
-  }), listenerOptions);
-  ui.prevKeyButton.addEventListener("click", () => jumpKey(-1), listenerOptions);
-  ui.nextKeyButton.addEventListener("click", () => jumpKey(1), listenerOptions);
-  ui.smoothButton.addEventListener("click", () => setPointMode(true), listenerOptions);
-  ui.cornerButton.addEventListener("click", () => setPointMode(false), listenerOptions);
-  ui.undoButton.addEventListener("click", () => restore(rs.undo, rs.redo), listenerOptions);
-  ui.redoButton.addEventListener("click", () => restore(rs.redo, rs.undo), listenerOptions);
+  }));
+  control("button", "previous_key", "Previous key", {}, () => jumpKey(-1));
+  control("button", "next_key", "Next key", {}, () => jumpKey(1));
+  control("button", "smooth_point", "Smooth point", {}, () => setPointMode(true));
+  control("button", "corner_point", "Corner point", {}, () => setPointMode(false));
+  control("button", "undo", "Undo", {}, () => restore(rs.undo, rs.redo));
+  control("button", "redo", "Redo", {}, () => restore(rs.redo, rs.undo));
   syncRotoControls(node, frameCount());
 }

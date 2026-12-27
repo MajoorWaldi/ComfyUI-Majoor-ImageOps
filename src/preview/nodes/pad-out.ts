@@ -1,22 +1,7 @@
 import type { ComfyNode, NodeInteractionContext, PadOutDragMode, PadOutPreviewGeometry } from "../../types.js";
-import { styleSoftButton } from "../shared/dom-styles.js";
-import { findWidget, setWidgetStringValue, setWidgetValue, widgetNumber, widgetString } from "../shared/widgets.js";
+import { addControl, findWidget, setWidgetValue, showWidgets, widgetNumber, widgetString } from "../shared/widgets.js";
 
 export const NODE_CLASS = "ImageOpsPadOut";
-
-export type PadOutControlsUi = {
-  controls: HTMLDivElement;
-};
-
-const PADOUT_WIDGETS = [
-  "bypass",
-  "aspect_ratio",
-  "fill_mode",
-  "fill_preset",
-  "fill_color",
-  "blur_radius",
-  "invert_mask",
-];
 
 const TARGET_RATIO_MAP: Record<string, number> = {
   "1:1": 1,
@@ -49,26 +34,6 @@ export function isNode(node: ComfyNode): boolean {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
 }
 
-export function createPadOutControlsUi(): PadOutControlsUi {
-  const controls = document.createElement("div");
-  controls.dataset.padoutUi = "1";
-  controls.style.marginTop = "8px";
-  controls.style.display = "flex";
-  controls.style.justifyContent = "center";
-  controls.style.width = "100%";
-
-  const fitButton = document.createElement("button");
-  fitButton.type = "button";
-  fitButton.textContent = "Reset View";
-  fitButton.dataset.padout = "fit_all";
-  styleSoftButton(fitButton, false);
-  fitButton.style.padding = "4px 16px";
-  fitButton.style.fontSize = "11px";
-
-  controls.appendChild(fitButton);
-  return { controls };
-}
-
 function normalizeTargetFormat(value: string): string {
   return String(value || "custom").trim().toLowerCase().replace(/[-\s]+/g, "_");
 }
@@ -82,36 +47,40 @@ function projectedWidth(deltaX: number, deltaY: number, targetRatio: number): nu
   return (deltaX + deltaY / ratio) / (1 + 1 / (ratio * ratio));
 }
 
-type ControlState = any;
-
-function controlRoot(node: ComfyNode): HTMLDivElement | null {
-  const st = node.__imageops_state as any;
-  const root = st?.previewControls ?? null;
-  return root instanceof HTMLDivElement && root.dataset.padoutUi === "1" ? root : null;
+export function getPadOutInfoText(node: ComfyNode, width: number, height: number): string {
+  const g = fixedPadOutGeometry(node, width, height);
+  const frame = g ?? getPadOutFrame(node);
+  return `Pad Out (${frame.outWidth}x${frame.outHeight})`;
 }
 
-function control<T extends HTMLElement>(node: ComfyNode, name: string): T | null {
-  return controlRoot(node)?.querySelector(`[data-padout="${name}"]`) as T | null;
-}
-
-export function getPadOutInfoText(_node: ComfyNode, width: number, height: number): string {
-  return `PadOut (${width}×${height})`;
-}
-
-export function hidePadOutWidgets(node: ComfyNode): void {
+/** Only show the widgets the current operation reads. */
+export function syncPadOutWidgets(node: ComfyNode): void {
   if (!isNode(node)) return;
+  const fixed = widgetString(node, "canvas_mode", "legacy_padding") === "fixed";
+  const fill = widgetString(node, "fill_mode", "constant");
+  showWidgets(node, {
+    pad_left: !fixed,
+    pad_top: !fixed,
+    pad_right: !fixed,
+    pad_bottom: !fixed,
+    canvas_width: fixed,
+    canvas_height: fixed && getPadOutTargetRatio(node) == null,
+    image_scale: fixed,
+    position_x: fixed,
+    position_y: fixed,
+    fit_image: fixed,
+    center_image: fixed,
+    fill_color: fill === "constant",
+    blur_radius: fill === "blurry",
+  });
 }
 
-export function getPadOutSnap(node: ComfyNode): number {
-  return Math.max(1, Math.round(widgetNumber(node, "snap_to_multiple", 1)));
-}
-
-export function snapPadValue(value: number, snap: number): number {
-  return snap <= 1 ? Math.max(0, Math.round(value)) : Math.max(0, Math.round(Math.round(value) / snap) * snap);
+function padValue(value: number): number {
+  return Math.max(0, Math.round(value));
 }
 
 export function getPadOutTargetRatio(node: ComfyNode): number | null {
-  return TARGET_RATIO_MAP[normalizeTargetFormat(widgetString(node, "aspect_ratio", "custom"))] ?? null;
+  return TARGET_RATIO_MAP[normalizeTargetFormat(widgetString(node, "target_format", "custom"))] ?? null;
 }
 
 function getPadOutSourceSize(node: ComfyNode, geometry: PadOutPreviewGeometry | null = null): { sourceWidth: number; sourceHeight: number } {
@@ -125,12 +94,11 @@ function getPadOutSourceSize(node: ComfyNode, geometry: PadOutPreviewGeometry | 
 }
 
 export function getPadOutFrame(node: ComfyNode, geometry: PadOutPreviewGeometry | null = null): PadOutFrame {
-  const snap = getPadOutSnap(node);
   const { sourceWidth, sourceHeight } = getPadOutSourceSize(node, geometry);
-  const padLeft = snapPadValue(widgetNumber(node, "pad_left", geometry?.padLeft ?? 0), snap);
-  const padTop = snapPadValue(widgetNumber(node, "pad_top", geometry?.padTop ?? 0), snap);
-  const padRight = snapPadValue(widgetNumber(node, "pad_right", geometry?.padRight ?? 0), snap);
-  const padBottom = snapPadValue(widgetNumber(node, "pad_bottom", geometry?.padBottom ?? 0), snap);
+  const padLeft = padValue(widgetNumber(node, "pad_left", geometry?.padLeft ?? 0));
+  const padTop = padValue(widgetNumber(node, "pad_top", geometry?.padTop ?? 0));
+  const padRight = padValue(widgetNumber(node, "pad_right", geometry?.padRight ?? 0));
+  const padBottom = padValue(widgetNumber(node, "pad_bottom", geometry?.padBottom ?? 0));
   const outWidth = Math.max(1, sourceWidth + padLeft + padRight);
   const outHeight = Math.max(1, sourceHeight + padTop + padBottom);
   const x1 = -padLeft;
@@ -156,40 +124,28 @@ export function getPadOutFrame(node: ComfyNode, geometry: PadOutPreviewGeometry 
 }
 
 export function setPadOutPadding(node: ComfyNode, left: number, top: number, right: number, bottom: number, notify: boolean = true): void {
-  const snap = getPadOutSnap(node);
-  setWidgetValue(findWidget(node, "pad_left"), snapPadValue(left, snap), { notify });
-  setWidgetValue(findWidget(node, "pad_top"), snapPadValue(top, snap), { notify });
-  setWidgetValue(findWidget(node, "pad_right"), snapPadValue(right, snap), { notify });
-  setWidgetValue(findWidget(node, "pad_bottom"), snapPadValue(bottom, snap), { notify });
+  setWidgetValue(findWidget(node, "pad_left"), padValue(left), { notify });
+  setWidgetValue(findWidget(node, "pad_top"), padValue(top), { notify });
+  setWidgetValue(findWidget(node, "pad_right"), padValue(right), { notify });
+  setWidgetValue(findWidget(node, "pad_bottom"), padValue(bottom), { notify });
 }
 
 export function setPadOutOutputRect(node: ComfyNode, sourceWidth: number, sourceHeight: number, x1: number, y1: number, outWidth: number, outHeight: number, notify: boolean = true): void {
-  const snap = getPadOutSnap(node);
-  let nextOutWidth = Math.max(sourceWidth, snapPadValue(outWidth, snap));
-  let nextOutHeight = Math.max(sourceHeight, snapPadValue(outHeight, snap));
+  const nextOutWidth = Math.max(sourceWidth, padValue(outWidth));
+  const nextOutHeight = Math.max(sourceHeight, padValue(outHeight));
   const nextX1 = clamp(x1, sourceWidth - nextOutWidth, 0);
   const nextY1 = clamp(y1, sourceHeight - nextOutHeight, 0);
   const nextX2 = nextX1 + nextOutWidth;
   const nextY2 = nextY1 + nextOutHeight;
-  const left = snapPadValue(-nextX1, snap);
-  const top = snapPadValue(-nextY1, snap);
-  const right = snapPadValue(nextX2 - sourceWidth, snap);
-  const bottom = snapPadValue(nextY2 - sourceHeight, snap);
+  const left = padValue(-nextX1);
+  const top = padValue(-nextY1);
+  const right = padValue(nextX2 - sourceWidth);
+  const bottom = padValue(nextY2 - sourceHeight);
   setPadOutPadding(node, left, top, right, bottom, notify);
 }
 
-function setPadOutTargetFormatCustomIfNeeded(node: ComfyNode): void {
-  const currentFormat = widgetString(node, "aspect_ratio", "custom");
-  const ratio = TARGET_RATIO_MAP[normalizeTargetFormat(currentFormat)] ?? null;
-  if (ratio == null) return;
-  const frame = getPadOutFrame(node);
-  const actualRatio = frame.outWidth / Math.max(1, frame.outHeight);
-  if (Math.abs(actualRatio - ratio) > 0.015) {
-    setWidgetStringValue(findWidget(node, "aspect_ratio"), "custom");
-  }
-}
-
 export function applyPadOutTargetFormat(node: ComfyNode, targetFormat: string): void {
+  if (widgetString(node, "canvas_mode", "legacy_padding") === "fixed") return;
   const ratio = TARGET_RATIO_MAP[normalizeTargetFormat(targetFormat)] ?? null;
   if (ratio == null) return;
   const frame = getPadOutFrame(node);
@@ -220,7 +176,7 @@ export function hydratePadOutTargetFormat(node: ComfyNode): void {
   const st = node.__imageops_state as any;
   if (st?.padOutRatioHydrated) return;
   if (st) st.padOutRatioHydrated = true;
-  const targetFormat = widgetString(node, "aspect_ratio", "custom");
+  const targetFormat = widgetString(node, "target_format", "custom");
   const ratio = TARGET_RATIO_MAP[normalizeTargetFormat(targetFormat)] ?? null;
   if (ratio == null) return;
   const frame = getPadOutFrame(node);
@@ -228,91 +184,31 @@ export function hydratePadOutTargetFormat(node: ComfyNode): void {
   applyPadOutTargetFormat(node, targetFormat);
 }
 
-export function applyPadOutAnchor(node: ComfyNode, anchor: string): void {
-  const frame = getPadOutFrame(node);
-  const ratio = getPadOutTargetRatio(node);
-  let outWidth = frame.outWidth;
-  let outHeight = frame.outHeight;
-  let x1 = frame.x1;
-  let y1 = frame.y1;
-
-  switch (anchor) {
-    case "center":
-      x1 = (frame.sourceWidth - outWidth) / 2;
-      y1 = (frame.sourceHeight - outHeight) / 2;
-      break;
-    case "top":
-      y1 = 0;
-      break;
-    case "bottom":
-      y1 = frame.sourceHeight - outHeight;
-      break;
-    case "left":
-      x1 = 0;
-      break;
-    case "right":
-      x1 = frame.sourceWidth - outWidth;
-      break;
-    case "fit_w":
-      outWidth = frame.sourceWidth;
-      x1 = 0;
-      if (ratio != null) {
-        outHeight = Math.max(frame.sourceHeight, outWidth / ratio);
-        y1 = (frame.sourceHeight - outHeight) / 2;
-      }
-      break;
-    case "fit_h":
-      outHeight = frame.sourceHeight;
-      y1 = 0;
-      if (ratio != null) {
-        outWidth = Math.max(frame.sourceWidth, outHeight * ratio);
-        x1 = (frame.sourceWidth - outWidth) / 2;
-      }
-      break;
-    default:
-      return;
-  }
-
-  setPadOutOutputRect(node, frame.sourceWidth, frame.sourceHeight, x1, y1, outWidth, outHeight);
-}
-
-export function syncPadOutControls(node: ComfyNode): void {
-  if (!isNode(node)) return;
-  hidePadOutWidgets(node);
-
-  const root = controlRoot(node);
-  if (!root) return;
-
-  const fitButton = control<HTMLButtonElement>(node, "fit_all");
-  if (fitButton) styleSoftButton(fitButton, false);
-}
-
 export function attachPadOutControls(node: ComfyNode, ctx: NodeInteractionContext): void {
   if (!isNode(node)) return;
-  const root = controlRoot(node);
-  if (!root || root.dataset.padoutHooked === "1") return;
-  root.dataset.padoutHooked = "1";
-
-  const rerender = (): void => {
-    syncPadOutControls(node);
+  if (node.size && node.size[0] < 360) node.setSize?.([360, node.size[1]]);
+  const center = (): void => {
+    setWidgetValue(findWidget(node, "position_x"), 0.5);
+    setWidgetValue(findWidget(node, "position_y"), 0.5);
     ctx.refreshNode(node);
   };
-
-  control<HTMLButtonElement>(node, "fit_all")?.addEventListener("click", () => {
-    const st = node.__imageops_state as any;
+  addControl(node, { type: "button", name: "fit_image", label: "Fit image" }, () => {
+    setWidgetValue(findWidget(node, "image_scale"), 1);
+    center();
+  });
+  addControl(node, { type: "button", name: "center_image", label: "Center" }, center);
+  addControl(node, { type: "button", name: "reset_view", label: "Reset view" }, () => {
+    const st = node.__imageops_state;
+    if (!st) return;
     st.previewZoom = 1;
     st.previewPanX = 0;
     st.previewPanY = 0;
-    rerender();
+    ctx.refreshNode(node);
   });
-
-  syncPadOutControls(node);
 }
 
 export function getPadOutInteractionMode(geometry: PadOutPreviewGeometry | null, x: number, y: number): PadOutDragMode | "move" | null {
   if (!geometry) return null;
-  const scaleX = geometry.fitDrawWidth / Math.max(1, geometry.outputWidth);
-  const scaleY = geometry.fitDrawHeight / Math.max(1, geometry.outputHeight);
 
   const oLeft = geometry.fitDx;
   const oTop = geometry.fitDy;
@@ -320,11 +216,6 @@ export function getPadOutInteractionMode(geometry: PadOutPreviewGeometry | null,
   const oBottom = geometry.fitDy + geometry.fitDrawHeight;
   const oMidX = (oLeft + oRight) / 2;
   const oMidY = (oTop + oBottom) / 2;
-
-  const iLeft = geometry.fitDx + geometry.padLeft * scaleX;
-  const iTop = geometry.fitDy + geometry.padTop * scaleY;
-  const iRight = iLeft + geometry.sourceWidth * scaleX;
-  const iBottom = iTop + geometry.sourceHeight * scaleY;
 
   const T = 12;
   const near = (px: number, py: number): boolean => Math.abs(x - px) <= T && Math.abs(y - py) <= T;
@@ -443,4 +334,17 @@ export function dragLockedPadOutFrame(
   }
 
   setPadOutOutputRect(node, sourceWidth, sourceHeight, x1, y1, outWidth, outHeight, notify);
+}
+
+export function fixedPadOutGeometry(node: ComfyNode, sw: number, sh: number) {
+  if (widgetString(node, "canvas_mode", "legacy_padding") !== "fixed") return null;
+  const outWidth = Math.max(1, Math.round(widgetNumber(node, "canvas_width", 1024)));
+  const ratio = getPadOutTargetRatio(node);
+  const outHeight = Math.max(1, Math.round(ratio ? outWidth / ratio : widgetNumber(node, "canvas_height", 1024)));
+  const scale = Math.min(outWidth / sw, outHeight / sh) * clamp(widgetNumber(node, "image_scale", 1), 0.001, 1);
+  const sourceWidth = Math.max(1, Math.min(outWidth, Math.round(sw * scale)));
+  const sourceHeight = Math.max(1, Math.min(outHeight, Math.round(sh * scale)));
+  const padLeft = Math.round((outWidth - sourceWidth) * clamp(widgetNumber(node, "position_x", 0.5), 0, 1));
+  const padTop = Math.round((outHeight - sourceHeight) * clamp(widgetNumber(node, "position_y", 0.5), 0, 1));
+  return { sourceWidth, sourceHeight, outWidth, outHeight, padLeft, padTop, padRight: outWidth - sourceWidth - padLeft, padBottom: outHeight - sourceHeight - padTop };
 }

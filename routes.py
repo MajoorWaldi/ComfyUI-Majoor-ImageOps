@@ -12,6 +12,7 @@ from PIL import Image, ImageSequence
 
 import folder_paths
 import server
+from comfy_api.latest import VideoFromFile
 
 web = server.web
 
@@ -154,9 +155,24 @@ async def imageops_viewmedia(request):
     return web.FileResponse(path=out_path, headers={"Content-Type": "video/webm"})
 
 
+def _media_info(path: str) -> dict:
+    video = VideoFromFile(path)
+    return {"frames": video.get_frame_count(), "fps": float(video.get_frame_rate())}
+
+
+async def imageops_mediainfo(request):
+    """Frame count and rate of a video file, for the timelines of the live preview."""
+    path, _ = _resolve_preview_path(request.rel_url.query)
+    try:
+        return web.json_response(await asyncio.to_thread(_media_info, path))
+    except (av.error.FFmpegError, ValueError) as error:
+        raise web.HTTPUnprocessableEntity(text=f"Not a readable video: {error}")
+
+
 def register_imageops_routes():
     global _routes_registered
     if _routes_registered:
         return
     server.PromptServer.instance.routes.get("/imageops/viewmedia")(imageops_viewmedia)
+    server.PromptServer.instance.routes.get("/imageops/mediainfo")(imageops_mediainfo)
     _routes_registered = True

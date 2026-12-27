@@ -237,21 +237,8 @@ function normalizeFilterName(filter) {
   if (value === "cubic") return "bicubic";
   return value;
 }
-function imageLikeInputName(name) {
-  return /image|images|source|destination|background|foreground|layer|red|green|blue|channel|input/i.test(name);
-}
-function getPreferredInputIndexes(node) {
-  const indexes = [];
-  for (let index = 0; index < (node.inputs?.length ?? 0); index++) {
-    const slot = node.inputs?.[index];
-    const name = String(slot?.name ?? "");
-    const type = String(slot?.type ?? "");
-    if (/mask|bbox|box|region/i.test(name) || /mask|bbox|box/i.test(type)) continue;
-    if (slot?.link == null && !node.getInputLink?.(index)) continue;
-    if (imageLikeInputName(name) || /image|video/i.test(type)) indexes.push(index);
-  }
-  if (indexes.length > 0) return indexes;
-  return [0];
+function inputConnected(node, name) {
+  return (node.inputs ?? []).some((input) => input?.name === name && (input.link ?? null) != null);
 }
 export {
   bool,
@@ -262,10 +249,9 @@ export {
   getInputCount,
   getInputLink,
   getInputOriginSlot,
-  getPreferredInputIndexes,
   getUpstreamNode,
   getUpstreamNodes,
-  imageLikeInputName,
+  inputConnected,
   isGraphTooLarge,
   normalizeFilterName,
   num,

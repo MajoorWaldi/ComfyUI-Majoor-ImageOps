@@ -1,72 +1,72 @@
-import type { ComfyNode, NodeInteractionContext, PreviewCompareMode } from "../../types.js";
-import { isNode, syncPreviewWidgets } from "../nodes/preview.js";
-import { findWidget, setWidgetStringValue } from "../shared/widgets.js";
+import type { ComfyNode, ViewerInteractionContext } from "../../types.js";
+import { getPreviewInfoText, wipeLine } from "../nodes/preview.js";
+import { getPreviewWorldPoint } from "../shared/geometry.js";
+import { holdPlayback, setPlaying } from "../shared/playback.js";
+import { setInfo } from "../shared/state.js";
+import { findWidget, setWidgetValue } from "../shared/widgets.js";
 
-export function attachInteractions(node: ComfyNode, ctx: NodeInteractionContext): void {
-  if (!isNode(node)) return;
-  const st = node.__imageops_state ?? null;
-  const root = st?.canvas?.parentElement as HTMLElement | null;
-  if (!st || !root || root.dataset.previewInteractiveHooked === "1") return;
-  root.dataset.previewInteractiveHooked = "1";
+/** Drag the split of the wipe, read the colors under the pointer, step with the arrow keys. */
+export function attachInteractions(node: ComfyNode, ctx: ViewerInteractionContext): void {
+  const st = node.__imageops_state;
+  const canvas = st?.canvas;
+  if (!st || !canvas || st.viewerHooked) return;
+  st.viewerHooked = true;
+  const options = { signal: st._abortController?.signal };
+  let dragging: number | null = null;
 
-  for (const button of Array.from(root.querySelectorAll<HTMLButtonElement>("button[data-preview-target]"))) {
-    button.addEventListener("click", (event) => {
-      event.preventDefault();
-      const target = String(button.dataset.previewTarget ?? "auto");
-      setWidgetStringValue(findWidget(node, "preview_target"), target);
-      syncPreviewWidgets(node);
-      st.nativeDirty = true;
-      ctx.markCanvasDirty();
-      ctx.schedule(node, () => ctx.startLoopIfVideo(node), 0);
-    });
-  }
+  const place = (event: PointerEvent): { u: number; v: number } | null => {
+    if (!st.fitGeometry) return null;
+    const { dx, dy, drawWidth, drawHeight } = st.fitGeometry;
+    const point = getPreviewWorldPoint(st, event);
+    return { u: (point.x - dx) / drawWidth, v: (point.y - dy) / drawHeight };
+  };
+  const inside = (at: { u: number; v: number } | null): boolean => !!at && at.u >= 0 && at.u < 1 && at.v >= 0 && at.v < 1;
 
-  const modeSelect = root.querySelector<HTMLSelectElement>("select[data-preview-mode]");
-  modeSelect?.addEventListener("change", () => {
-    setWidgetStringValue(findWidget(node, "mode"), modeSelect.value);
-    syncPreviewWidgets(node);
-    st.nativeDirty = true;
-    ctx.schedule(node, () => ctx.startLoopIfVideo(node), 0);
-  });
+  const moveSplit = (event: PointerEvent): void => {
+    const at = place(event);
+    if (!at) return;
+    setWidgetValue(findWidget(node, "wipe_position"), Math.round(Math.max(0, Math.min(1, at.u)) * 1000) / 1000, { notify: false });
+    holdPlayback(node);
+    ctx.refreshPreviewOnly(node);
+  };
 
-  for (const button of Array.from(root.querySelectorAll<HTMLButtonElement>("button[data-compare-mode]"))) {
-    button.addEventListener("click", (event) => {
-      event.preventDefault();
-      st.previewCompareMode = (button.dataset.compareMode as PreviewCompareMode) ?? "live";
-      syncPreviewWidgets(node);
-      ctx.refreshPreviewOnly(node, 0);
-    });
-  }
+  canvas.addEventListener("pointerdown", (event) => {
+    canvas.focus();
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || wipeLine(node) == null || !inside(place(event))) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragging = event.pointerId;
+    canvas.setPointerCapture(event.pointerId);
+    moveSplit(event);
+  }, options);
 
-  const wipeTrack = root.querySelector<HTMLDivElement>("div[data-wipe-track]");
-  if (wipeTrack) {
-    const fractionFromPointer = (event: PointerEvent): number => {
-      const rect = wipeTrack.getBoundingClientRect();
-      return Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width)));
-    };
-    wipeTrack.addEventListener("pointerdown", (event: PointerEvent) => {
-      st.previewWipeDrag = { pointerId: event.pointerId };
-      st.previewWipeFraction = fractionFromPointer(event);
-      syncPreviewWidgets(node);
-      ctx.refreshPreviewOnly(node, 0);
-      wipeTrack.setPointerCapture?.(event.pointerId);
-      event.preventDefault();
-    });
-    wipeTrack.addEventListener("pointermove", (event: PointerEvent) => {
-      if (!st.previewWipeDrag || st.previewWipeDrag.pointerId !== event.pointerId) return;
-      st.previewWipeFraction = fractionFromPointer(event);
-      syncPreviewWidgets(node);
-      ctx.refreshPreviewOnly(node, 0);
-      event.preventDefault();
-    });
-    const release = (event: PointerEvent): void => {
-      if (!st.previewWipeDrag || st.previewWipeDrag.pointerId !== event.pointerId) return;
-      st.previewWipeDrag = null;
-      wipeTrack.releasePointerCapture?.(event.pointerId);
-    };
-    wipeTrack.addEventListener("pointerup", release);
-    wipeTrack.addEventListener("pointercancel", release);
-  }
+  canvas.addEventListener("pointermove", (event) => {
+    if (dragging === event.pointerId) moveSplit(event);
+    if (st.previewPanDrag) return;
+    canvas.style.cursor = wipeLine(node) == null ? "crosshair" : "ew-resize";
+    const at = place(event);
+    st.probe = inside(at) ? at : null;
+    setInfo(st, getPreviewInfoText(node));
+  }, options);
 
-  syncPreviewWidgets(node);
+  const release = (event: PointerEvent): void => {
+    if (dragging !== event.pointerId) return;
+    dragging = null;
+    ctx.refreshNode(node);
+  };
+  canvas.addEventListener("pointerup", release, options);
+  canvas.addEventListener("pointercancel", release, options);
+  canvas.addEventListener("pointerleave", () => {
+    st.probe = null;
+    setInfo(st, getPreviewInfoText(node));
+  }, options);
+
+  canvas.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (!step || event.ctrlKey || event.metaKey || event.altKey || st.previewFrameCount <= 1) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setPlaying(node, false);
+    ctx.seekFrame(node, ((st.previewFrameIndex ?? 0) + step + st.previewFrameCount) % st.previewFrameCount);
+  }, options);
 }

@@ -1,4 +1,5 @@
 import type { ComfyNode } from "../../types.js";
+import { getUpstreamNodes } from "../core/graph.js";
 
 export function widgetHasAnimatedValues(value: unknown): boolean {
   if (!Array.isArray(value)) return false;
@@ -79,4 +80,18 @@ export function getProceduralPlaybackFps(node: ComfyNode): number | null {
   const widget = (name: string) => node.widgets?.find((entry) => entry?.name === name) ?? null;
   const value = parseFloat(widget("fps")?.value as string);
   return Number.isFinite(value) ? Math.max(1, value) : 12;
+}
+
+/** The closest generator upstream that animates the picture. */
+export function findUpstreamProceduralNode(node: ComfyNode): ComfyNode | null {
+  const seen = new Set<number>();
+  const queue = getUpstreamNodes(node);
+  while (queue.length) {
+    const candidate = queue.shift()!;
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    if (hasProceduralAnimation(candidate)) return candidate;
+    queue.push(...getUpstreamNodes(candidate));
+  }
+  return null;
 }

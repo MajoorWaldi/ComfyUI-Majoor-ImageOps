@@ -1,60 +1,68 @@
-"""Bridge between this pack's internal frames+fps+audio carrier (ImageOpsMedia,
-audio as [C, T]) and ComfyUI's native VIDEO type (VideoInput, audio as
-{"waveform": [B, C, T], "sample_rate": int}).
-
-Only imported by node files (which already require comfy_api at module scope);
-never imported from nodes/_helpers.py, which must stay importable without
-ComfyUI installed for the isolated unit-test suite.
-"""
+"""ComfyUI VIDEO to clip and back."""
 from __future__ import annotations
 
 from fractions import Fraction
 
+import av
+import numpy as np
 import torch
 from comfy_api.latest import VideoComponents, VideoFromComponents
 
-from .media import ImageOpsMedia
+from .media import Clip, load_clip
 
 
-def extract_video_media(media) -> tuple[torch.Tensor, float, torch.Tensor | None, int] | None:
-    """If media exposes ComfyUI's VideoInput contract (get_components()), return
-    (images, fps, audio, sample_rate) with audio in this pack's [C, T] convention
-    (or None). Returns None if media isn't a VideoInput."""
-    get_components = getattr(media, "get_components", None)
-    if not callable(get_components):
-        return None
-    components = get_components()
-    images = components.images
-    fps = float(components.frame_rate) if components.frame_rate else 24.0
-    audio = None
-    sample_rate = 44100
-    if components.audio is not None:
-        waveform = components.audio["waveform"]
-        sample_rate = int(components.audio["sample_rate"])
-        # ComfyUI AUDIO is [B, C, T]; this pack's ImageOpsMedia.audio is [C, T].
-        audio = waveform[0] if waveform.dim() == 3 else waveform
-    return images, fps, audio, sample_rate
+def is_file(media) -> bool:
+    """A file is read and cut from its container metadata, without decoding the frames left out."""
+    return media is not None and not torch.is_tensor(media) and not isinstance(media, VideoFromComponents)
 
 
-def extract_video_fps_audio(media) -> tuple[float, torch.Tensor | None, int]:
-    """fps/audio/sample_rate for a MultiType(Image, Video) input, defaulting to
-    24fps/no-audio when the input isn't a VIDEO. For effect nodes whose output has
-    the same frame count as their input, pair this with media_to_video(result, ...)
-    so a connected VIDEO's fps/audio survive the effect instead of being dropped."""
-    if isinstance(media, ImageOpsMedia):
-        return media.fps, media.audio, getattr(media, "sample_rate", 44100)
-    video_media = extract_video_media(media)
-    if video_media is None:
-        return 24.0, None, 44100
-    _, fps, audio, sample_rate = video_media
-    return fps, audio, sample_rate
+def read_timing(media, name: str = "image", fps: float | None = None) -> tuple[int, Fraction]:
+    """Frame count and rate of an IMAGE or VIDEO. `fps` is the rate of an IMAGE."""
+    if is_file(media):
+        return media.get_frame_count(), Fraction(media.get_frame_rate())
+    clip = load_clip(media, name, fps)
+    return clip.frames.shape[0], clip.frame_rate
 
 
-def media_to_video(frames: torch.Tensor, fps: float, audio: torch.Tensor | None, sample_rate: int):
-    """Build a native ComfyUI VIDEO from this pack's frames/fps/audio ([C, T])."""
-    audio_dict = None
-    if audio is not None and audio.numel() > 0:
-        waveform = audio.unsqueeze(0) if audio.dim() == 2 else audio
-        audio_dict = {"waveform": waveform, "sample_rate": int(sample_rate)}
-    frame_rate = Fraction(fps).limit_denominator(1_000_000) if fps and fps > 0 else Fraction(24)
-    return VideoFromComponents(VideoComponents(images=frames, audio=audio_dict, frame_rate=frame_rate))
+def cut_file(media, first: int, last: int):
+    """The file itself when nothing is left out, so it can be saved without encoding it again."""
+    if first == 0 and last == media.get_frame_count() - 1:
+        return media
+    fps = float(media.get_frame_rate())
+    return media.as_trimmed(first / fps, (last - first + 1) / fps, False)
+
+
+def load_range(media, first: int, last: int, name: str = "image", fps: float | None = None) -> Clip:
+    """Frames first to last of a clip, with their audio."""
+    if is_file(media):
+        part = cut_file(media, first, last)
+        if part is not None:
+            return load_clip(part, name)
+    clip = load_clip(media, name, fps)
+    audio = clip.audio
+    if audio is not None:
+        rate = audio["sample_rate"] / clip.frame_rate
+        audio = {**audio, "waveform": audio["waveform"][..., round(first * rate):round((last + 1) * rate)]}
+    return clip.with_frames(clip.frames[first:last + 1], audio=audio)
+
+
+def resample_audio(audio: dict, rate: int) -> torch.Tensor:
+    """Waveform of an AUDIO at another sample rate."""
+    waveform = audio["waveform"]
+    if audio["sample_rate"] == rate or waveform.shape[-1] == 0:
+        return waveform
+    channels = []
+    for samples in waveform.flatten(0, 1).float().cpu().contiguous().numpy():
+        frame = av.AudioFrame.from_ndarray(samples[None], format="fltp", layout="mono")
+        frame.sample_rate = audio["sample_rate"]
+        resampler = av.AudioResampler(format="fltp", layout="mono", rate=rate)
+        parts = resampler.resample(frame) + resampler.resample(None)
+        channels.append(np.concatenate([part.to_ndarray()[0] for part in parts]))
+    return torch.from_numpy(np.stack(channels)).view(*waveform.shape[:-1], -1).to(waveform)
+
+
+def clip_to_video(clip: Clip) -> VideoFromComponents:
+    frames, alpha = clip.frames, None
+    if frames.shape[-1] == 4:
+        frames, alpha = frames[..., :3], frames[..., 3]
+    return VideoFromComponents(VideoComponents(images=frames, frame_rate=clip.frame_rate, audio=clip.audio, metadata=clip.metadata, alpha=alpha))

@@ -1,130 +1,140 @@
-import { createContextMenuSelect, styleSoftButton, styleSoftField } from "../shared/dom-styles.js";
-import { findWidget, hideWidgetForGood, widgetString } from "../shared/widgets.js";
+import { getInputLink, inputConnected } from "../core/graph.js";
+import { computeScopes, drawHistogram, drawRgbWaveform, drawVectorscope, drawWaveform } from "../scopes.js";
+import { loadRunPictures } from "../shared/run-pictures.js";
+import { addControl, findWidget, getWidgetDefaultValue, showWidgets, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
 const NODE_CLASS = "ImageOpsPreview";
+const VIEW_WIDGETS = ["view", "wipe_position", "channels", "exposure", "gamma"];
+const SCOPE_SAMPLES = 320;
 function isNode(node) {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
 }
-const COMPARE_MODES = [
-  ["live", "Live"],
-  ["backend", "Backend"],
-  ["wipe", "Wipe"],
-  ["diff", "Diff"]
-];
-function createPreviewControlsUi() {
-  const controls = document.createElement("div");
-  controls.style.marginTop = "8px";
-  controls.style.display = "grid";
-  controls.style.gap = "6px";
-  const targetRow = document.createElement("div");
-  targetRow.style.display = "grid";
-  targetRow.style.gridTemplateColumns = "auto auto auto minmax(0,1fr)";
-  targetRow.style.gap = "6px";
-  targetRow.style.alignItems = "center";
-  for (const [value, label] of [["auto", "Auto"], ["image", "Image"], ["mask", "Mask"]]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.dataset.previewTarget = value;
-    styleSoftButton(button, value === "auto");
-    targetRow.appendChild(button);
-  }
-  const modeSelect = document.createElement("select");
-  modeSelect.dataset.previewMode = "1";
-  modeSelect.title = "Preview export mode";
-  styleSoftField(modeSelect);
-  modeSelect.style.width = "100%";
-  for (const mode of ["images", "strip", "animated_webp", "animated_gif"]) {
-    const option = document.createElement("option");
-    option.value = mode;
-    option.textContent = mode.replace(/_/g, " ");
-    modeSelect.appendChild(option);
-  }
-  targetRow.appendChild(createContextMenuSelect(modeSelect));
-  controls.appendChild(targetRow);
-  const compareRow = document.createElement("div");
-  compareRow.style.display = "grid";
-  compareRow.style.gridTemplateColumns = `repeat(${COMPARE_MODES.length}, 1fr)`;
-  compareRow.style.gap = "6px";
-  for (const [value, label] of COMPARE_MODES) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.title = value === "live" ? "Interactive canvas proxy (default)" : value === "backend" ? "Show the last real queued result for this frame" : value === "wipe" ? "Drag the divider to wipe between live proxy and backend result" : "Highlight per-pixel differences between live proxy and backend result";
-    button.dataset.compareMode = value;
-    styleSoftButton(button, value === "live");
-    compareRow.appendChild(button);
-  }
-  controls.appendChild(compareRow);
-  const wipeTrack = document.createElement("div");
-  wipeTrack.dataset.wipeTrack = "1";
-  wipeTrack.style.position = "relative";
-  wipeTrack.style.height = "14px";
-  wipeTrack.style.background = "rgba(255,255,255,0.09)";
-  wipeTrack.style.borderRadius = "4px";
-  wipeTrack.style.cursor = "ew-resize";
-  wipeTrack.style.userSelect = "none";
-  wipeTrack.style.display = "none";
-  wipeTrack.title = "Live \u2194 Backend wipe position";
-  const wipeHandle = document.createElement("div");
-  wipeHandle.style.position = "absolute";
-  wipeHandle.style.top = "0";
-  wipeHandle.style.width = "4px";
-  wipeHandle.style.height = "100%";
-  wipeHandle.style.background = "#3b82f6";
-  wipeHandle.style.transform = "translateX(-50%)";
-  wipeHandle.style.left = "50%";
-  wipeHandle.style.borderRadius = "2px";
-  wipeHandle.style.pointerEvents = "none";
-  wipeTrack.appendChild(wipeHandle);
-  controls.appendChild(wipeTrack);
-  return { controls };
+function viewSettings(node) {
+  return {
+    view: widgetString(node, "view", "a"),
+    channels: widgetString(node, "channels", "rgb"),
+    wipe: widgetNumber(node, "wipe_position", 0.5),
+    exposure: widgetNumber(node, "exposure", 0),
+    gamma: Math.max(0.1, widgetNumber(node, "gamma", 1))
+  };
 }
-function hidePreviewWidgets(node) {
-  hideWidgetForGood(node, findWidget(node, "preview_target"));
-  hideWidgetForGood(node, findWidget(node, "mode"));
+function isContactSheet(node) {
+  return isNode(node) && widgetString(node, "format", "images") === "contact_sheet";
 }
-function isImageBConnected(node) {
-  return (node.inputs ?? []).some((input) => String(input?.name ?? "").toLowerCase() === "image_b" && (input?.link ?? null) != null);
+function wiring(node) {
+  return ["image", "image_b", "mask"].map((name) => getInputLink(node, (node.inputs ?? []).findIndex((input) => input.name === name))?.id ?? "").join("|");
+}
+function storeViewRun(node, api, sent) {
+  node.__imageops_state.viewRun = {
+    wiring: wiring(node),
+    fps: sent.fps,
+    width: sent.width,
+    a: loadRunPictures(api, sent.a),
+    b: sent.b && loadRunPictures(api, sent.b),
+    mask: sent.mask && loadRunPictures(api, sent.mask)
+  };
+}
+function viewRun(node) {
+  const run = node.__imageops_state?.viewRun;
+  return run && run.wiring === wiring(node) ? run : null;
+}
+function attachPreviewControls(node, ctx) {
+  addControl(node, { type: "combo", name: "scope", value: "off", options: { values: ["off", "histogram", "waveform", "rgb waveform", "vectorscope"] }, before: "format" }, () => ctx.refreshPreviewOnly(node, 0));
+  addControl(node, { type: "slider", name: "frame", value: 1, options: { min: 1, max: 2, step: 10, step2: 1, precision: 0 }, before: "view" }, (frame) => ctx.seekFrame(node, Math.round(frame) - 1));
+  for (const name of VIEW_WIDGETS) {
+    const widget = findWidget(node, name);
+    if (widget) widget.serializeValue = () => widgetBoolean(node, "save_view") ? widget.value : getWidgetDefaultValue(node, name) ?? widget.value;
+  }
 }
 function syncPreviewWidgets(node) {
-  if (!isNode(node)) return;
-  const st = node.__imageops_state ?? null;
-  const root = st?.canvas?.parentElement;
-  if (!root) return;
-  const previewTarget = widgetString(node, "preview_target", "auto").toLowerCase();
-  const mode = widgetString(node, "mode", "images").toLowerCase();
-  for (const button of Array.from(root.querySelectorAll("button[data-preview-target]"))) {
-    styleSoftButton(button, button.dataset.previewTarget === previewTarget);
+  showWidgets(node, { wipe_position: widgetString(node, "view", "a") === "wipe" });
+}
+function wipeLine(node) {
+  const st = node.__imageops_state;
+  if (!st?.fitGeometry || st.viewed?.view !== "wipe") return null;
+  return st.fitGeometry.dx + st.fitGeometry.drawWidth * viewSettings(node).wipe;
+}
+function drawWipeLine(node, ctx) {
+  const x = wipeLine(node);
+  if (x == null) return;
+  const { dy, drawHeight } = node.__imageops_state.fitGeometry;
+  ctx.strokeStyle = ctx.fillStyle = "rgba(255,255,255,0.85)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(x, dy);
+  ctx.lineTo(x, dy + drawHeight);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(x, dy + drawHeight / 2, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
+function getViewLabel(node) {
+  const viewed = node.__imageops_state?.viewed;
+  if (!viewed || viewed.view === "a") return null;
+  const b = viewed.sourceB === "run" ? "LAST RUN" : "B";
+  return { b, wipe: `A | ${b}`, side_by_side: `A | ${b}`, difference: `A - ${b}` }[viewed.view] ?? null;
+}
+function drawPreviewScope(node, ctx, size) {
+  const scope = widgetString(node, "scope", "off");
+  const source = node.__imageops_state?.previewLastSource;
+  if (scope === "off" || !(source instanceof HTMLCanvasElement)) return;
+  const shrink = Math.min(1, SCOPE_SAMPLES / Math.max(source.width, source.height));
+  const measured = document.createElement("canvas");
+  measured.width = Math.max(1, Math.round(source.width * shrink));
+  measured.height = Math.max(1, Math.round(source.height * shrink));
+  const measuredCtx = measured.getContext("2d", { willReadFrequently: true });
+  measuredCtx.imageSmoothingEnabled = false;
+  measuredCtx.drawImage(source, 0, 0, measured.width, measured.height);
+  const data = computeScopes(measuredCtx.getImageData(0, 0, measured.width, measured.height), { sampleStep: 1 });
+  const square = scope === "vectorscope";
+  const width = size * (square ? 0.3 : 0.42);
+  const height = size * (square ? 0.3 : 0.24);
+  const ratio = ctx.canvas.width / size;
+  const panel = document.createElement("canvas");
+  panel.width = Math.round(width * ratio);
+  panel.height = Math.round(height * ratio);
+  const panelCtx = panel.getContext("2d");
+  if (scope === "histogram") drawHistogram(panelCtx, panel.width, panel.height, data);
+  else if (scope === "waveform") drawWaveform(panelCtx, panel.width, panel.height, data.waveform, data.waveW, data.waveH);
+  else if (scope === "rgb waveform") drawRgbWaveform(panelCtx, panel.width, panel.height, data.waveformR, data.waveformG, data.waveformB, data.waveW, data.waveH);
+  else drawVectorscope(panelCtx, panel.width, data.vectorscope, data.vecSize);
+  ctx.fillStyle = "rgba(0,0,0,0.7)";
+  ctx.fillRect(size - width - 8, size - height - 8, width, height);
+  ctx.drawImage(panel, size - width - 8, size - height - 8, width, height);
+}
+function colorAt(canvas, u, v) {
+  const x = Math.min(canvas.width - 1, Math.floor(u * canvas.width));
+  const y = Math.min(canvas.height - 1, Math.floor(v * canvas.height));
+  return [...canvas.getContext("2d", { willReadFrequently: true }).getImageData(x, y, 1, 1).data.slice(0, 3)].join(" ");
+}
+function getPreviewInfoText(node) {
+  const st = node.__imageops_state;
+  const viewed = st?.viewed;
+  if (!st || !viewed) return "Connect an image or a mask";
+  if (viewed.source === "missing") return "Run the queue once to see this picture: the node before has no live preview";
+  const [width, height] = [st.previewSourceWidth, st.previewSourceHeight];
+  if (st.probe && viewed.view !== "side_by_side") {
+    const { u, v } = st.probe;
+    const b = viewed.b && viewed.view !== "a" ? ` | ${viewed.sourceB === "run" ? "Last run" : "B"} ${colorAt(viewed.b, u, v)}` : "";
+    return `x ${Math.floor(u * width)}, y ${Math.floor(v * height)} | A ${colorAt(viewed.a, u, v)}${b}`;
   }
-  const modeSelect = root.querySelector("select[data-preview-mode]");
-  if (modeSelect) modeSelect.value = mode;
-  const compareMode = st?.previewCompareMode ?? "live";
-  const hasImageB = isImageBConnected(node);
-  for (const button of Array.from(root.querySelectorAll("button[data-compare-mode]"))) {
-    styleSoftButton(button, button.dataset.compareMode === compareMode);
-    if (button.dataset.compareMode === "backend") {
-      button.textContent = hasImageB ? "B" : "Backend";
-      button.title = hasImageB ? "Show the B input alone" : "Show the last real queued result for this frame";
-    } else if (button.dataset.compareMode === "wipe") {
-      button.title = hasImageB ? "Drag the divider to wipe between A and B" : "Drag the divider to wipe between live proxy and backend result";
-    } else if (button.dataset.compareMode === "diff") {
-      button.title = hasImageB ? "Highlight per-pixel differences between A and B" : "Highlight per-pixel differences between live proxy and backend result";
-    } else if (button.dataset.compareMode === "live") {
-      button.title = hasImageB ? "Show the A input alone (interactive canvas proxy)" : "Interactive canvas proxy (default)";
-    }
-  }
-  const wipeTrack = root.querySelector("div[data-wipe-track]");
-  if (wipeTrack) {
-    wipeTrack.style.display = compareMode === "wipe" ? "block" : "none";
-    wipeTrack.title = hasImageB ? "A \u2194 B wipe position" : "Live \u2194 Backend wipe position";
-    const handle = wipeTrack.firstElementChild;
-    if (handle) handle.style.left = `${Math.max(0, Math.min(1, st?.previewWipeFraction ?? 0.5)) * 100}%`;
-  }
+  const parts = [`${width}x${height}`];
+  if (st.previewFrameCount > 1) parts.push(`${st.previewFrameCount} frames`);
+  if (viewed.source === "run") parts.push("picture of the last run");
+  if (viewed.sourceB === "missing" && widgetString(node, "view", "a") !== "a") parts.push(inputConnected(node, "image_b") ? "run the queue once to compare" : "connect Images/Video B, or run the queue, to compare");
+  return parts.join(" | ");
 }
 export {
   NODE_CLASS,
-  createPreviewControlsUi,
-  hidePreviewWidgets,
+  attachPreviewControls,
+  drawPreviewScope,
+  drawWipeLine,
+  getPreviewInfoText,
+  getViewLabel,
+  isContactSheet,
   isNode,
-  syncPreviewWidgets
+  storeViewRun,
+  syncPreviewWidgets,
+  viewRun,
+  viewSettings,
+  wipeLine
 };

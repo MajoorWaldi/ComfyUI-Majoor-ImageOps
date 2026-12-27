@@ -1,174 +1,21 @@
-import { styleSoftButton, syncDarkColorInputUI } from "../shared/dom-styles.js";
 import { getCanvasPointer } from "../shared/geometry.js";
-import { findWidget, hideWidgetForGood, hideWidgetsByName, setWidgetBooleanValue, setWidgetStringValue, setWidgetStringValuesByName, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
+import { addControl, findWidget, setControlLabel, setWidgetStringValue, showWidgets, widgetNumber, widgetString } from "../shared/widgets.js";
 const NODE_CLASS = "ImageOpsKeyer";
 function isNode(node) {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
 }
-function styleSegmentControl(container) {
-  container.style.display = "flex";
-  container.style.background = "#181818";
-  container.style.borderRadius = "6px";
-  container.style.padding = "2px";
-  container.style.border = "1px solid #2e2e2e";
-  container.style.width = "100%";
-  container.style.boxSizing = "border-box";
-}
-function styleSegmentButton(button, active) {
-  button.style.flex = "1";
-  button.style.border = "none";
-  button.style.outline = "none";
-  button.style.borderRadius = "4px";
-  button.style.padding = "4px 8px";
-  button.style.fontSize = "10.5px";
-  button.style.fontFamily = "var(--comfy-font-sans, Inter, sans-serif)";
-  button.style.cursor = "pointer";
-  button.style.transition = "background 0.15s, color 0.15s";
-  button.style.lineHeight = "1.2";
-  button.style.textAlign = "center";
-  if (active) {
-    button.classList.add("active");
-    button.style.background = "#525252";
-    button.style.color = "#ffffff";
-    button.style.fontWeight = "600";
-  } else {
-    button.classList.remove("active");
-    button.style.background = "transparent";
-    button.style.color = "#aaaaaa";
-    button.style.fontWeight = "normal";
-  }
-}
-function setupSegmentHover(button) {
-  button.addEventListener("mouseenter", () => {
-    if (!button.classList.contains("active")) {
-      button.style.background = "rgba(255,255,255,0.06)";
-      button.style.color = "#ffffff";
-    }
-  });
-  button.addEventListener("mouseleave", () => {
-    if (!button.classList.contains("active")) {
-      button.style.background = "transparent";
-      button.style.color = "#aaaaaa";
-    }
-  });
-}
-function createKeyerControlsUi() {
-  const controls = document.createElement("div");
-  controls.style.marginTop = "8px";
-  controls.style.display = "grid";
-  controls.style.gridTemplateColumns = "72px 1fr";
-  controls.style.rowGap = "8px";
-  controls.style.columnGap = "12px";
-  controls.style.alignItems = "center";
-  controls.style.width = "100%";
-  controls.style.boxSizing = "border-box";
-  controls.style.padding = "0 4px";
-  const styleLabel = (el) => {
-    el.style.fontSize = "11px";
-    el.style.opacity = "0.78";
-    el.style.fontFamily = "var(--comfy-font-sans, Inter, sans-serif)";
-    el.style.whiteSpace = "nowrap";
-  };
-  const modeButtons = [];
-  const modeLabel = document.createElement("div");
-  modeLabel.textContent = "Mode";
-  styleLabel(modeLabel);
-  const modeGroup = document.createElement("div");
-  styleSegmentControl(modeGroup);
-  for (const [value, label] of [["color", "Color"], ["luma", "Luma"]]) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = label;
-    button.dataset.keyerMode = value;
-    styleSegmentButton(button, value === "color");
-    setupSegmentHover(button);
-    modeGroup.appendChild(button);
-    modeButtons.push(button);
-  }
-  controls.appendChild(modeLabel);
-  controls.appendChild(modeGroup);
-  const pickLabel = document.createElement("div");
-  pickLabel.textContent = "Sampling";
-  styleLabel(pickLabel);
-  pickLabel.dataset.keyerPickerLabel = "1";
-  const pickButton = document.createElement("button");
-  pickButton.type = "button";
-  pickButton.textContent = "Pick";
-  styleSoftButton(pickButton, false);
-  pickButton.style.width = "100%";
-  const pickWrapper = document.createElement("div");
-  pickWrapper.style.display = "flex";
-  pickWrapper.style.width = "100%";
-  pickWrapper.appendChild(pickButton);
-  pickWrapper.dataset.keyerPickerWrapper = "1";
-  controls.appendChild(pickLabel);
-  controls.appendChild(pickWrapper);
-  return {
-    controls,
-    modeButtons,
-    invertButton: null,
-    invertMaskButton: null,
-    bypassButton: null,
-    pickButton,
-    colorInput: null,
-    toleranceInput: null,
-    softnessInput: null,
-    gainInput: null,
-    blurInput: null
-  };
-}
-const KEYER_WIDGETS = [
-  "bypass",
-  "mode",
-  "key_color",
-  "key_colors",
-  "tolerance",
-  "softness",
-  "gain",
-  "blur",
-  "invert",
-  "invert_mask"
-];
-function ensureKeyColorsWidget(node) {
-  let widget = findWidget(node, "key_colors");
-  if (widget) return widget;
-  const created = node.addWidget?.("text", "key_colors", "", () => {
-  }, { serialize: true });
-  if (created) {
-    created.value = created.value ?? "";
-    created.serializeValue = created.serializeValue ?? (() => created.value ?? "");
-    hideWidgetForGood(node, created);
-    return created;
-  }
-  const fallbackWidget = {
-    name: "key_colors",
-    type: "hidden",
-    value: "",
-    computeSize: () => [0, -4],
-    serializeValue: () => fallbackWidget.value ?? ""
-  };
-  node.widgets = node.widgets ?? [];
-  node.widgets.push(fallbackWidget);
-  hideWidgetForGood(node, fallbackWidget);
-  return fallbackWidget;
-}
 function parseKeyColorSelection(node) {
-  const raw = String(ensureKeyColorsWidget(node)?.value ?? widgetString(node, "key_colors", "")).trim();
-  if (!raw) return [];
   try {
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((item) => typeof item === "string");
+    const parsed = JSON.parse(widgetString(node, "key_colors", "") || "[]");
+    return Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : [];
   } catch {
     return [];
   }
 }
 function writeKeyColorSelection(node, colors) {
   const next = colors.map((value) => String(value || "").trim().toLowerCase()).filter((value, index, arr) => /^#[0-9a-f]{6}$/i.test(value) && arr.indexOf(value) === index);
-  setWidgetStringValue(ensureKeyColorsWidget(node), JSON.stringify(next));
-  if (next.length > 0) {
-    setWidgetStringValuesByName(node, "key_color", next[next.length - 1]);
-  }
+  setWidgetStringValue(findWidget(node, "key_colors"), JSON.stringify(next), { notify: false });
+  if (next.length > 0) setWidgetStringValue(findWidget(node, "key_color"), next[next.length - 1]);
 }
 function findClosestSelectionIndex(colors, color) {
   const target = hexToRgb(color);
@@ -193,66 +40,27 @@ function hexToRgb(color) {
     Number.parseInt(full.slice(4, 6), 16) || 0
   ];
 }
-function hideKeyerWidgets(node) {
-  if (!isNode(node)) return;
-  ensureKeyColorsWidget(node);
-  const namesToHide = ["key_colors", "mode"];
-  for (const name of namesToHide) {
-    hideWidgetsByName(node, name);
-  }
-}
-function setRange(input, value) {
-  if (!input) return;
-  input.value = String(Number.isFinite(value) ? value : 0);
-  const label = input.parentElement?.querySelector("[data-keyer-value]");
-  if (label) label.textContent = value.toFixed(2);
-}
 function syncKeyerWidgets(node) {
   if (!isNode(node)) return;
-  ensureKeyColorsWidget(node);
-  hideKeyerWidgets(node);
   const st = node.__imageops_state;
-  if (!st?.keyerControls) return;
-  const mode = widgetString(node, "mode", "color").toLowerCase();
-  const keyColor = widgetString(node, "key_color", "#00ff00");
-  const invert = widgetBoolean(node, "invert", false);
-  const invertMask = widgetBoolean(node, "invert_mask", false);
-  const bypass = widgetBoolean(node, "bypass", false);
-  const picking = st.keyerPicking === true;
-  const selectionCount = Math.max(1, parseKeyColorSelection(node).length || (keyColor ? 1 : 0));
-  setWidgetStringValuesByName(node, "key_color", keyColor, { notify: false, dirty: false });
-  for (const button of st.keyerModeButtons ?? []) {
-    styleSegmentButton(button, button.dataset.keyerMode === mode);
+  if (!st) return;
+  let colors = parseKeyColorSelection(node);
+  if (colors.length && !colors.includes(widgetString(node, "key_color", "#00ff00").toLowerCase())) {
+    colors = [];
+    setWidgetStringValue(findWidget(node, "key_colors"), "", { notify: false });
   }
-  const pickLabel = st.previewRoot?.querySelector("[data-keyer-picker-label]");
-  const pickWrapper = st.previewRoot?.querySelector("[data-keyer-picker-wrapper]");
-  if (pickLabel && pickWrapper) {
-    const show = mode === "color";
-    pickLabel.style.display = show ? "" : "none";
-    pickWrapper.style.display = show ? "" : "none";
-  }
-  if (st.keyerColorInput) syncDarkColorInputUI(st.keyerColorInput, keyColor);
-  setRange(st.keyerToleranceInput, widgetNumber(node, "tolerance", 0.25));
-  setRange(st.keyerSoftnessInput, widgetNumber(node, "softness", 0.1));
-  setRange(st.keyerGainInput, widgetNumber(node, "gain", 1));
-  setRange(st.keyerBlurInput, widgetNumber(node, "blur", 0));
-  if (st.keyerInvertButton) {
-    st.keyerInvertButton.textContent = invert ? "Invert on" : "Invert off";
-    styleSoftButton(st.keyerInvertButton, invert);
-  }
-  if (st.keyerInvertMaskButton) {
-    st.keyerInvertMaskButton.textContent = invertMask ? "Invert mask on" : "Invert mask off";
-    styleSoftButton(st.keyerInvertMaskButton, invertMask);
-  }
-  if (st.keyerBypassButton) {
-    st.keyerBypassButton.textContent = bypass ? "Bypass on" : "Bypass off";
-    styleSoftButton(st.keyerBypassButton, bypass);
-  }
-  if (st.keyerPickButton) {
-    st.keyerPickButton.textContent = picking ? `Picking ${selectionCount}` : selectionCount > 1 ? `Pick ${selectionCount}` : "Pick";
-    styleSoftButton(st.keyerPickButton, picking);
-  }
-  if (st.canvas) st.canvas.style.cursor = picking ? "crosshair" : "";
+  const colored = widgetString(node, "mode", "color") !== "luma";
+  if (!colored) st.keyerPicking = false;
+  showWidgets(node, {
+    key_colors: false,
+    key_color: colored,
+    pick: colored,
+    despill: colored,
+    despill_mode: colored && widgetNumber(node, "despill", 0) > 0
+  });
+  const count = colors.length > 1 ? ` (${colors.length} colors)` : "";
+  setControlLabel(node, "pick", st.keyerPicking ? `Click the image: Ctrl adds, Alt removes${count}` : `Pick on image${count}`);
+  if (st.canvas) st.canvas.style.cursor = st.keyerPicking ? "crosshair" : "";
 }
 function toHexByte(value) {
   return Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, "0");
@@ -290,69 +98,30 @@ function applyPickedColor(node, sampledColor, event) {
 }
 function attachKeyerControls(node, ctx) {
   if (!isNode(node)) return;
-  ensureKeyColorsWidget(node);
   const st = node.__imageops_state;
-  if (!st?.keyerControls || st.keyerHooked) return;
-  st.keyerHooked = true;
-  const refresh = () => {
-    syncKeyerWidgets(node);
-    ctx.refreshNode(node);
-  };
-  const bindRange = (input, widgetName) => {
-    input?.addEventListener("input", () => {
-      setWidgetValue(findWidget(node, widgetName), Number(input.value));
-      refresh();
-    });
-  };
-  for (const button of st.keyerModeButtons ?? []) {
-    button.addEventListener("click", () => {
-      setWidgetStringValue(findWidget(node, "mode"), String(button.dataset.keyerMode ?? "color"));
-      refresh();
-    });
-  }
-  st.keyerColorInput?.addEventListener("input", () => {
-    setWidgetStringValuesByName(node, "key_color", st.keyerColorInput.value);
-    writeKeyColorSelection(node, [st.keyerColorInput.value]);
-    refresh();
-  });
-  st.keyerPickButton?.addEventListener("click", () => {
+  if (!st) return;
+  addControl(node, { type: "button", name: "pick", before: "tolerance" }, () => {
     st.keyerPicking = !st.keyerPicking;
     syncKeyerWidgets(node);
+    ctx.markCanvasDirty();
   });
-  st.canvas?.addEventListener("pointerdown", (event) => {
+  if (st.keyerHooked) return;
+  st.keyerHooked = true;
+  const canvas = st.canvas;
+  canvas?.addEventListener("pointerdown", (event) => {
     if (!st.keyerPicking || event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
-    const color = sampleCanvasColor(st.canvas, event);
-    if (color) {
-      applyPickedColor(node, color, event);
-    }
-    st.keyerPicking = !!(event.ctrlKey || event.metaKey || event.altKey);
-    refresh();
+    const color = sampleCanvasColor(canvas, event);
+    if (color) applyPickedColor(node, color, event);
+    st.keyerPicking = event.ctrlKey || event.metaKey || event.altKey;
+    syncKeyerWidgets(node);
+    ctx.refreshNode(node);
   });
-  st.keyerInvertButton?.addEventListener("click", () => {
-    setWidgetBooleanValue(findWidget(node, "invert"), !widgetBoolean(node, "invert", false));
-    refresh();
-  });
-  st.keyerInvertMaskButton?.addEventListener("click", () => {
-    setWidgetBooleanValue(findWidget(node, "invert_mask"), !widgetBoolean(node, "invert_mask", false));
-    refresh();
-  });
-  st.keyerBypassButton?.addEventListener("click", () => {
-    setWidgetBooleanValue(findWidget(node, "bypass"), !widgetBoolean(node, "bypass", false));
-    refresh();
-  });
-  bindRange(st.keyerToleranceInput, "tolerance");
-  bindRange(st.keyerSoftnessInput, "softness");
-  bindRange(st.keyerGainInput, "gain");
-  bindRange(st.keyerBlurInput, "blur");
-  syncKeyerWidgets(node);
 }
 export {
   NODE_CLASS,
   attachKeyerControls,
-  createKeyerControlsUi,
-  hideKeyerWidgets,
   isNode,
   syncKeyerWidgets
 };

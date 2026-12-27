@@ -1,192 +1,13 @@
 import type { ComfyNode, CompDragMode, CompLayerPreviewGeometry, CornerPinHandle } from "../../types.js";
-import { clampCompCenter, COMP_BLEND_MODES, getCompSlots, serializeCompLayers, syncCompLayers } from "../comp.js";
-import { markCanvasDirty } from "../shared/canvas.js";
-import {
-    createContextMenuSelect,
-    setControlDisabled,
-    styleSoftButton,
-    styleSoftField,
-    styleSoftRange
-} from "../shared/dom-styles.js";
+import { clampCompCenter, clampCompRotation, clampCompScale, getCompSlots, serializeCompLayers, syncCompLayers } from "../comp.js";
 import { type FitPlacement, getFitPlacement } from "../shared/geometry.js";
 import { ensureState } from "../shared/state.js";
-import { findWidget, hideWidgetForGood, setWidgetStringValue, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
-export { setDarkColorInputState, syncDarkColorInputUI } from "../shared/dom-styles.js";
+import { findWidget, setControl, setWidgetStringValue, showWidgets, widgetBoolean, widgetString } from "../shared/widgets.js";
 
 export const NODE_CLASS = "ImageOpsComp";
 
 export function isNode(node: ComfyNode): boolean {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
-}
-
-export type CompControlsUi = {
-  controls: HTMLDivElement;
-  addButton: HTMLButtonElement;
-  removeButton: HTMLButtonElement;
-  resetButton: HTMLButtonElement;
-  resizeButton: HTMLButtonElement;
-  cornerPinButton: HTMLButtonElement;
-  aspectRatioSelect: HTMLSelectElement | null;
-  modeSelect: HTMLSelectElement;
-  opacityInput: HTMLInputElement;
-  opacityLabel: HTMLDivElement;
-  layerLabel: HTMLDivElement;
-};
-
-export function createCompControlsUi(): CompControlsUi {
-  const controls = document.createElement("div");
-  controls.style.marginTop = "8px";
-  controls.style.display = "grid";
-  controls.style.gridTemplateColumns = "auto auto auto auto auto minmax(0, 1fr)";
-  controls.style.gap = "6px";
-  controls.style.alignItems = "center";
-  controls.style.minWidth = "0";
-  controls.style.width = "100%";
-  controls.style.boxSizing = "border-box";
-
-  const addButton = document.createElement("button");
-  addButton.type = "button";
-  addButton.textContent = "+";
-  addButton.title = "Add layer";
-  styleSoftButton(addButton, false);
-
-  const resetButton = document.createElement("button");
-  resetButton.type = "button";
-  resetButton.textContent = "Reset";
-  styleSoftButton(resetButton, false);
-
-  const removeButton = document.createElement("button");
-  removeButton.type = "button";
-  removeButton.textContent = "−";
-  removeButton.title = "Remove layer";
-  styleSoftButton(removeButton, false);
-
-  const resizeButton = document.createElement("button");
-  resizeButton.type = "button";
-  resizeButton.textContent = "Scale";
-  styleSoftButton(resizeButton, true);
-
-  const cornerPinButton = document.createElement("button");
-  cornerPinButton.type = "button";
-  cornerPinButton.textContent = "Pin";
-  styleSoftButton(cornerPinButton, false);
-
-  const layerLabel = document.createElement("div");
-  layerLabel.style.fontSize = "11px";
-  layerLabel.style.opacity = "0.85";
-  layerLabel.style.justifySelf = "end";
-  layerLabel.style.whiteSpace = "nowrap";
-  layerLabel.textContent = "L1";
-
-  const bottomRow = document.createElement("div");
-  bottomRow.style.gridColumn = "1 / -1";
-  bottomRow.style.display = "grid";
-  bottomRow.style.gridTemplateColumns = "minmax(0,1fr) auto minmax(0,1.2fr)";
-  bottomRow.style.gap = "6px";
-  bottomRow.style.alignItems = "center";
-  bottomRow.style.minWidth = "0";
-
-  const modeSelect = document.createElement("select");
-  modeSelect.style.width = "100%";
-  styleSoftField(modeSelect);
-  for (const mode of COMP_BLEND_MODES) {
-    const option = document.createElement("option");
-    option.value = mode;
-    option.textContent = mode.replace("_", " ");
-    modeSelect.appendChild(option);
-  }
-
-  const opacityLabel = document.createElement("div");
-  opacityLabel.textContent = "100%";
-  opacityLabel.style.fontSize = "11px";
-  opacityLabel.style.opacity = "0.82";
-  opacityLabel.style.justifySelf = "end";
-
-  const opacityInput = document.createElement("input");
-  opacityInput.type = "range";
-  opacityInput.min = "0";
-  opacityInput.max = "100";
-  opacityInput.step = "1";
-  opacityInput.value = "100";
-  opacityInput.title = "Layer opacity";
-  styleSoftRange(opacityInput);
-
-  controls.appendChild(addButton);
-  controls.appendChild(removeButton);
-  controls.appendChild(resetButton);
-  controls.appendChild(resizeButton);
-  controls.appendChild(cornerPinButton);
-  controls.appendChild(layerLabel);
-  bottomRow.appendChild(createContextMenuSelect(modeSelect));
-  bottomRow.appendChild(opacityLabel);
-  bottomRow.appendChild(opacityInput);
-  controls.appendChild(bottomRow);
-
-  return {
-    controls,
-    addButton,
-    removeButton,
-    resetButton,
-    resizeButton,
-    cornerPinButton,
-    aspectRatioSelect: null,
-    modeSelect,
-    opacityInput,
-    opacityLabel,
-    layerLabel,
-  };
-}
-
-export function hideCompWidgets(node: ComfyNode): void {
-  hideWidgetForGood(node, findWidget(node, "layers_json"));
-}
-
-function aspectRatioValue(value: string): number | null {
-  switch (String(value || "custom").trim().toLowerCase()) {
-    case "1/1":
-    case "1:1": return 1;
-    case "3/4":
-    case "3:4": return 3 / 4;
-    case "4/3":
-    case "4:3": return 4 / 3;
-    case "16/9":
-    case "16:9": return 16 / 9;
-    case "9/16":
-    case "9:16": return 9 / 16;
-    default: return null;
-  }
-}
-
-export function syncCompWidgets(node: ComfyNode, changedName?: string, notify: boolean = true): void {
-  if (!isNode(node)) return;
-
-  if (widgetBoolean(node, "use_first_layer_size", true) || widgetBoolean(node, "auto_layering", false)) {
-    return;
-  }
-
-  const widthWidget = findWidget(node, "width");
-  const heightWidget = findWidget(node, "height");
-  if (!widthWidget || !heightWidget) return;
-
-  const preset = widgetString(node, "aspect_ratio", "custom");
-  if (preset === "custom") {
-    return;
-  }
-
-  const ratio = aspectRatioValue(preset);
-  if (!ratio) return;
-
-  let width = Math.max(1, Math.round(widgetNumber(node, "width", 1024)));
-  let height = Math.max(1, Math.round(widgetNumber(node, "height", 1024)));
-
-  if (changedName === "height") {
-    width = Math.max(1, Math.round(height * ratio));
-    setWidgetValue(widthWidget, width, { notify });
-  } else {
-    height = Math.max(1, Math.round(width / ratio));
-    setWidgetValue(heightWidget, height, { notify });
-  }
-  markCanvasDirty();
 }
 
 export function ensureCompInputs(node: ComfyNode, minLayers: number = 1): void {
@@ -259,11 +80,6 @@ export function getCompInfoText(_node: ComfyNode, connectedLayers: number, total
   return `Comp preview (${connectedLayers}/${totalLayers} layers, ${width}x${height})`;
 }
 
-function normalizeCompAspectRatioValue(value: string): string {
-  const normalized = String(value || "custom").trim().toLowerCase().replace(":", "/");
-  return ["1/1", "3/4", "4/3", "16/9", "9/16"].includes(normalized) ? normalized : "custom";
-}
-
 export function getCompCursor(mode: CompDragMode | "move" | null): string {
   switch (mode) {
     case "move": return "move";
@@ -287,17 +103,6 @@ export function cloneCompCorners(corners: Record<CornerPinHandle, { x: number; y
     bl: { ...corners.bl },
     br: { ...corners.br },
   };
-}
-
-export function clearCompLayerCorners(layer: ReturnType<typeof readCompLayers>[number]): void {
-  layer.tlX = null;
-  layer.tlY = null;
-  layer.trX = null;
-  layer.trY = null;
-  layer.blX = null;
-  layer.blY = null;
-  layer.brX = null;
-  layer.brY = null;
 }
 
 export function compDragHandleToCorner(mode: CompDragMode): CornerPinHandle | null {
@@ -338,52 +143,57 @@ export function ensureCompState(node: ComfyNode, notify: boolean = true): Return
   return layers;
 }
 
+/** "Layer 2" for the image_2 slot. */
+export function compLayerName(slot: string): string {
+  return `Layer ${/_(\d+)$/.exec(slot)?.[1] ?? "?"}`;
+}
+
+/** The layer controls edit the selected layer of layers_json. */
 export function updateCompControls(node: ComfyNode): void {
   const st = ensureState(node);
   const layers = ensureCompState(node);
-  const selected = layers.find((layer) => layer.slot === st.compSelectedSlot) ?? layers[layers.length - 1] ?? null;
-  const customFormat = !widgetBoolean(node, "use_first_layer_size", true) && !widgetBoolean(node, "auto_layering", false);
-  if (st.compAspectRatioSelect) {
-    st.compAspectRatioSelect.value = normalizeCompAspectRatioValue(widgetString(node, "aspect_ratio", "custom"));
-    setControlDisabled(st.compAspectRatioSelect, !customFormat);
-    st.compAspectRatioSelect.title = customFormat
-      ? "Custom Format aspect ratio"
-      : "Aspect ratio is only used when Custom Format is active";
-  }
+  const autoSize = widgetBoolean(node, "use_first_layer_size", true) || widgetBoolean(node, "auto_layering", false);
+  const selected = layers.find((layer) => layer.slot === st.compSelectedSlot) ?? null;
+  const slot = getCompSlots(node).find((entry) => entry.slot === selected?.slot);
+  showWidgets(node, {
+    layers_json: false,
+    width: !autoSize,
+    height: !autoSize,
+    background_color: widgetString(node, "background", "color") === "color",
+    remove_layer: layers.length > 1 && !!slot && !isCompSlotLinked(node, slot),
+  });
+  setControl(node, "handles", st.compEditMode === "cornerpin" ? "corner pin" : "scale");
+  if (!selected) return;
+  setControl(node, "layer", compLayerName(selected.slot), { values: layers.map((layer) => compLayerName(layer.slot)) });
+  setControl(node, "layer_visible", selected.enabled);
+  setControl(node, "layer_blend", selected.mode);
+  setControl(node, "layer_opacity", selected.opacity);
+  setControl(node, "layer_scale", selected.scale);
+  setControl(node, "layer_rotation", selected.rotationDeg);
+}
 
-  // Reflect current edit mode on the Scale/Pin toggle buttons.
-  const isPin = st.compEditMode === "cornerpin";
-  if (st.compResizeButton) styleSoftButton(st.compResizeButton, !isPin);
-  if (st.compCornerPinButton) styleSoftButton(st.compCornerPinButton, isPin);
-
-  if (!selected) {
-    if (st.compLayerLabel) st.compLayerLabel.textContent = "—";
-    setControlDisabled(st.compResetButton, true);
-    setControlDisabled(st.compRemoveButton, true);
-    setControlDisabled(st.compModeSelect, true);
-    setControlDisabled(st.compOpacityInput, true);
-    if (st.compOpacityLabel) st.compOpacityLabel.textContent = "0%";
-    return;
+/** Set scale and rotation. A layer that was dragged or pinned has corners, which turn around their center. */
+export function transformCompLayer(node: ComfyNode, layer: ReturnType<typeof readCompLayers>[number], scale: number, rotationDeg: number): void {
+  const st = ensureState(node);
+  const width = Math.max(1, st.compOutputWidth || 1);
+  const height = Math.max(1, st.compOutputHeight || 1);
+  const nextScale = clampCompScale(scale);
+  const nextRotation = clampCompRotation(rotationDeg);
+  const { tlX, tlY, trX, trY, blX, blY, brX, brY } = layer;
+  if (tlX != null && tlY != null && trX != null && trY != null && blX != null && blY != null && brX != null && brY != null) {
+    const ratio = nextScale / layer.scale;
+    const angle = (nextRotation - layer.rotationDeg) * Math.PI / 180;
+    const centerX = (tlX + trX + blX + brX) / 4 * width;
+    const centerY = (tlY + trY + blY + brY) / 4 * height;
+    const turn = (x: number, y: number) => {
+      const dx = (x * width - centerX) * ratio;
+      const dy = (y * height - centerY) * ratio;
+      return { x: centerX + dx * Math.cos(angle) - dy * Math.sin(angle), y: centerY + dx * Math.sin(angle) + dy * Math.cos(angle) };
+    };
+    writeCompLayerCorners(node, layer, { tl: turn(tlX, tlY), tr: turn(trX, trY), bl: turn(blX, blY), br: turn(brX, brY) });
   }
-  st.compSelectedSlot = selected.slot;
-  setControlDisabled(st.compResetButton, false);
-  const selectedSlotInfo = getCompSlots(node).find((slot) => slot.slot === selected.slot) ?? null;
-  setControlDisabled(st.compRemoveButton, layers.length <= 1 || (selectedSlotInfo ? isCompSlotLinked(node, selectedSlotInfo) : true));
-  if (st.compLayerLabel) {
-    const match = /_(\d+)$/.exec(selected.slot);
-    st.compLayerLabel.textContent = `L${match?.[1] ?? "?"}`;
-  }
-  if (st.compModeSelect) {
-    setControlDisabled(st.compModeSelect, false);
-    st.compModeSelect.value = selected.mode;
-  }
-  if (st.compOpacityInput) {
-    const opacity = Math.round(selected.opacity * 100);
-    setControlDisabled(st.compOpacityInput, false);
-    st.compOpacityInput.value = String(opacity);
-    st.compOpacityInput.title = `Layer opacity ${opacity}%`;
-    if (st.compOpacityLabel) st.compOpacityLabel.textContent = `${opacity}%`;
-  }
+  layer.scale = nextScale;
+  layer.rotationDeg = nextRotation;
 }
 
 export function updateSelectedCompLayer(node: ComfyNode, updater: (layer: ReturnType<typeof readCompLayers>[number]) => void, notify: boolean = true): void {
@@ -426,22 +236,20 @@ export function getCompHit(node: ComfyNode, canvasWidth: number, canvasHeight: n
   return null;
 }
 
-
-
 export function writeCompLayerCorners(node: ComfyNode, layer: any, corners: { tl: { x: number; y: number }; tr: { x: number; y: number }; bl: { x: number; y: number }; br: { x: number; y: number } }): void {
   const st = ensureState(node);
-  const maxX = Math.max(1, (st.compOutputWidth || 1) - 1);
-  const maxY = Math.max(1, (st.compOutputHeight || 1) - 1);
-  layer.tlX = clampCompCenter(corners.tl.x / maxX);
-  layer.tlY = clampCompCenter(corners.tl.y / maxY);
-  layer.trX = clampCompCenter(corners.tr.x / maxX);
-  layer.trY = clampCompCenter(corners.tr.y / maxY);
-  layer.blX = clampCompCenter(corners.bl.x / maxX);
-  layer.blY = clampCompCenter(corners.bl.y / maxY);
-  layer.brX = clampCompCenter(corners.br.x / maxX);
-  layer.brY = clampCompCenter(corners.br.y / maxY);
-  layer.centerX = clampCompCenter((corners.tl.x + corners.tr.x + corners.bl.x + corners.br.x) / 4 / Math.max(1, st.compOutputWidth || 1));
-  layer.centerY = clampCompCenter((corners.tl.y + corners.tr.y + corners.bl.y + corners.br.y) / 4 / Math.max(1, st.compOutputHeight || 1));
+  const width = Math.max(1, st.compOutputWidth || 1);
+  const height = Math.max(1, st.compOutputHeight || 1);
+  layer.tlX = clampCompCenter(corners.tl.x / width);
+  layer.tlY = clampCompCenter(corners.tl.y / height);
+  layer.trX = clampCompCenter(corners.tr.x / width);
+  layer.trY = clampCompCenter(corners.tr.y / height);
+  layer.blX = clampCompCenter(corners.bl.x / width);
+  layer.blY = clampCompCenter(corners.bl.y / height);
+  layer.brX = clampCompCenter(corners.br.x / width);
+  layer.brY = clampCompCenter(corners.br.y / height);
+  layer.centerX = clampCompCenter((corners.tl.x + corners.tr.x + corners.bl.x + corners.br.x) / 4 / width);
+  layer.centerY = clampCompCenter((corners.tl.y + corners.tr.y + corners.bl.y + corners.br.y) / 4 / height);
 }
 
 export function getCompCanvasMetrics(

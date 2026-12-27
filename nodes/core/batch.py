@@ -92,21 +92,3 @@ def match_batch(
         return a, b
 
     raise ValueError(f"Unknown batch policy: {policy!r}")
-
-
-def match_mask_batch(
-    mask: torch.Tensor,
-    target_batch: int,
-    *,
-    name: str = "mask",
-) -> torch.Tensor:
-    """Align a [B,H,W] mask to a target batch size.
-
-    Singleton broadcast uses expand() for zero-copy.
-    Non-singleton mismatch raises BatchMismatchError.
-    """
-    if mask.shape[0] == target_batch:
-        return mask
-    if mask.shape[0] == 1:
-        return mask.expand(target_batch, -1, -1)
-    raise BatchMismatchError(name, mask.shape[0], "image", target_batch)

@@ -1,3 +1,4 @@
+import type { TimelineClock } from "./preview/shared/timeline-clock.js";
 // ── Shared type definitions for ComfyUI-Majoor-ImageOps ──
 
 // ── ComfyUI / LiteGraph ──
@@ -5,6 +6,7 @@
 export interface ComfyApp {
   registerExtension(ext: ComfyExtension): void;
   graph: LGraph;
+  nodeOutputs?: Record<string, any>;
   extensionManager?: { setting?: { get(id: string): unknown } };
 }
 
@@ -27,9 +29,13 @@ export interface ComfyAPI {
 
 export interface ComfyWidget {
   name: string;
+  label?: string;
   type?: string;
   origType?: string;
   value: string | number | boolean | null;
+  serialize?: boolean;
+  hidden?: boolean;
+  options?: Record<string, unknown>;
   element?: HTMLElement | null;
   callback?: (...args: any[]) => any;
   computeSize?: (size?: [number, number] | number) => [number, number];
@@ -66,6 +72,8 @@ export interface ComfyLink {
 }
 
 export interface LGraph {
+  id?: string;
+  isRootGraph?: boolean;
   _nodes: ComfyNode[];
   getNodeById(id: number): ComfyNode | null;
   links?: unknown;
@@ -75,6 +83,7 @@ export interface LGraph {
 export interface ComfyNode {
   id: number;
   comfyClass: string;
+  type?: string;
   widgets?: ComfyWidget[];
   inputs?: ComfyInputSlot[];
   outputs?: ComfyOutputSlot[];
@@ -84,6 +93,9 @@ export interface ComfyNode {
   size?: [number, number];
   resizable?: boolean;
   previewMediaType?: string;
+  /** Keeps the frontend from showing the saved images below the node. */
+  hideOutputImages?: boolean;
+  onDrawBackground?: (ctx: CanvasRenderingContext2D) => void;
   getInputLink?(index: number): ComfyLink | null;
   onConnectionsChange?(...args: any[]): any;
   onConfigure?(...args: any[]): any;
@@ -108,6 +120,10 @@ export interface Adapter {
   match(node: ComfyNode): boolean;
   inputs: number | ((node: ComfyNode) => number);
   inputIndexes?: number[] | ((node: ComfyNode) => number[]);
+  /** True when apply() renders its inputs itself, on the frames it chooses. */
+  rendersInputs?(node: ComfyNode): boolean;
+  /** True when apply() still has something to show without its first input. */
+  acceptsMissing?(node: ComfyNode): boolean;
   apply(ctx: AdapterApplyContext): Promise<HTMLCanvasElement | void> | HTMLCanvasElement | void;
   /**
    * How faithfully this adapter's canvas preview represents the node's real
@@ -127,7 +143,10 @@ export interface AdapterApplyContext {
   inputInfos?: RenderInputInfo[];
   outputSlot?: number | null;
   tick?: number;
-  renderInputAt?: (inputInfo: RenderInputInfo, tick: number) => Promise<HTMLCanvasElement | null>;
+  /** False when an input goes through a node that only a run can compute. */
+  isLive?: (inputIndex: number) => boolean;
+  /** Render an input on the frame of your choice. */
+  renderInputAt?: (inputIndex: number, source: SourceFrame) => Promise<HTMLCanvasElement | null>;
 }
 
 export interface AdapterRegistry {
@@ -136,19 +155,28 @@ export interface AdapterRegistry {
 
 // ── Renderer ──
 
+/** Frame a timeline asks its input for. */
+export interface SourceFrame {
+  frame: number;
+  /** Frames per second of the source. */
+  fps: number;
+  /** Speed of the playback around this frame. 0 shows the exact frame, stopped. */
+  rate: number;
+  /** Append reads a clip and the next one apart, so they can overlap. */
+  lane?: number;
+}
+
 export interface RenderContext {
+  /** Set below a timeline. `key` names the player that reads the source for it. */
+  source?: SourceFrame & { key: string };
+  /** Clock that drives this render. */
+  transport?: { owner: number | string; playing: boolean };
   api: ComfyAPI;
   canvasSize: number;
   tick: number;
   cache: Map<string, HTMLCanvasElement>;
   visited: Set<number>;
 }
-
-// ImageOpsPreview: how the node's canvas compares the interactive Canvas2D
-// proxy against the last real (tensor, full-resolution) queued result.
-// "live" is the existing always-on interactive proxy; the other three only
-// apply once a backend result exists for the current frame.
-export type PreviewCompareMode = "live" | "backend" | "wipe" | "diff";
 
 export interface RenderResult {
   canvas: HTMLCanvasElement | null;
@@ -187,15 +215,19 @@ export interface NodeState {
   mediaVideo: HTMLVideoElement | null;
   mediaImage: HTMLImageElement | null;
   interactionUntil: number;
+  settleTimer: ReturnType<typeof setTimeout> | undefined;
+  previewWidgetHeight: number;
   rafId: number | null;
   debounceTimer: ReturnType<typeof setTimeout> | null;
   lastKey: string | null;
   lastRenderTick: number | null;
   renderInFlight: boolean;
   queuedRenderTick: number | null;
-  isPreview: boolean;
   nativeAnimated: boolean;
   nativeDirty: boolean;
+  // Width of the square preview in CSS pixels. Overlays, pan, zoom and pointer
+  // positions use this unit, so they do not depend on the render resolution.
+  previewSize: number;
   previewZoom: number;
   previewPanX: number;
   previewPanY: number;
@@ -208,17 +240,19 @@ export interface NodeState {
   // Total frames in the current tick loop (batch/video length, join timeline, …).
   // <= 1 means "nothing to count" — the frame HUD hides itself in that case.
   previewFrameCount: number;
-  // ImageOpsPreview only: on-demand comparison between the interactive canvas
-  // proxy and the last real queued (backend) result, at the same frame.
-  previewCompareMode: PreviewCompareMode;
-  previewWipeFraction: number;
-  previewCompareHooked: boolean;
-  previewWipeDrag: { pointerId: number } | null;
+  /** Preview: the pictures behind the view, inputs of the last run, and the point under the pointer. */
+  viewed?: Viewed | null;
+  viewRun?: ViewRun;
+  probe?: { u: number; v: number } | null;
+  viewerHooked?: boolean;
   cropAspectRatio: number | null;
   fitGeometry?: { dx: number; dy: number; drawWidth: number; drawHeight: number } | null;
   cropGeometry: CropPreviewGeometry | null;
+  /** Crop Stitch: what the preview shows, with the box in full-size pixels. */
+  stitch?: { original: HTMLCanvasElement; crop: HTMLCanvasElement; mask: HTMLCanvasElement; box: SourceRect | null; source: "live" | "run" | "missing"; moved: boolean };
+  /** Crop Stitch: inputs of the last run, for those the browser cannot compute. */
+  stitchRun?: { wiring: string; crop: RunPictures; mask: RunPictures | null; boxes: SourceRect[] };
   cropDrag: CropDragState | null;
-  cropResetButton: HTMLButtonElement | null;
   cropInteractiveHooked: boolean;
   rampGeometry: RampPreviewGeometry | null;
   rampDrag: RampDragState | null;
@@ -232,78 +266,20 @@ export interface NodeState {
   drawBaseCanvas: HTMLCanvasElement | null;
   drawUndoStack: HTMLCanvasElement[];
   drawOverlayKey: string | null;
-  drawBrushButton: HTMLButtonElement | null;
-  drawEraserButton: HTMLButtonElement | null;
-  drawClearButton: HTMLButtonElement | null;
-  drawColorInput: HTMLInputElement | null;
-  drawEdgeSelect: HTMLSelectElement | null;
-  drawSoftnessInput: HTMLInputElement | null;
-  drawSoftnessLabel: HTMLDivElement | null;
-  drawOpacityInput: HTMLInputElement | null;
-  drawOpacityLabel: HTMLDivElement | null;
-  drawSizeInput: HTMLInputElement | null;
-  drawSizeLabel: HTMLDivElement | null;
-  drawWidthInput: HTMLInputElement | null;
-  drawHeightInput: HTMLInputElement | null;
-  drawLinkButton: HTMLButtonElement | null;
-  drawBgColorInput: HTMLInputElement | null;
-  drawOverlayFormatSelect: HTMLSelectElement | null;
-  drawPressureSizeInput: HTMLInputElement | null;
-  drawPressureOpacityInput: HTMLInputElement | null;
-  drawTiltSizeInput: HTMLInputElement | null;
   drawInteractiveHooked: boolean;
   colorWheelCanvas: HTMLCanvasElement | null;
   colorHueLabel: HTMLDivElement | null;
   colorSatLabel: HTMLDivElement | null;
   colorSwatch: HTMLDivElement | null;
-  colorResetButton: HTMLButtonElement | null;
-  colorTemperatureInput: HTMLInputElement | null;
-  colorTemperatureLabel: HTMLDivElement | null;
-  colorTintInput: HTMLInputElement | null;
-  colorTintLabel: HTMLDivElement | null;
-  colorHueInput: HTMLInputElement | null;
-  colorHueValueLabel: HTMLDivElement | null;
-  colorContrastInput: HTMLInputElement | null;
-  colorContrastLabel: HTMLDivElement | null;
-  colorSaturationInput: HTMLInputElement | null;
-  colorSaturationValueLabel: HTMLDivElement | null;
-  colorVibranceInput: HTMLInputElement | null;
-  colorVibranceLabel: HTMLDivElement | null;
-  colorGammaInput: HTMLInputElement | null;
-  colorGammaLabel: HTMLDivElement | null;
-  colorShadowWheelCanvas: HTMLCanvasElement | null;
-  colorShadowLabel: HTMLDivElement | null;
-  colorMidtoneWheelCanvas: HTMLCanvasElement | null;
-  colorMidtoneLabel: HTMLDivElement | null;
-  colorHighlightWheelCanvas: HTMLCanvasElement | null;
-  colorHighlightLabel: HTMLDivElement | null;
-  colorBrightnessInput: HTMLInputElement | null;
-  colorBrightnessLabel: HTMLDivElement | null;
-  colorZoneTabsRow: HTMLDivElement | null;
-  colorZoneTabGlobal: HTMLButtonElement | null;
-  colorZoneTabShadows: HTMLButtonElement | null;
-  colorZoneTabMidtones: HTMLButtonElement | null;
-  colorZoneTabHighlights: HTMLButtonElement | null;
   // Active zone for the per-zone primaries UI. "global" maps to the
   // existing widget names; the others map to e.g. shadows_<param>.
   colorActiveZone: "global" | "shadows" | "midtones" | "highlights";
   colorInteractiveHooked: boolean;
-  colorCurveToggleAdded: boolean;
   compLayers: CompLayerPreviewGeometry[];
   compOutputWidth: number;
   compOutputHeight: number;
   compSelectedSlot: string | null;
   compDrag: CompDragState | null;
-  compAddButton: HTMLButtonElement | null;
-  compRemoveButton: HTMLButtonElement | null;
-  compResetButton: HTMLButtonElement | null;
-  compResizeButton: HTMLButtonElement | null;
-  compCornerPinButton: HTMLButtonElement | null;
-  compAspectRatioSelect: HTMLSelectElement | null;
-  compModeSelect: HTMLSelectElement | null;
-  compOpacityInput: HTMLInputElement | null;
-  compOpacityLabel: HTMLDivElement | null;
-  compLayerLabel: HTMLDivElement | null;
   compEditMode: "resize" | "cornerpin";
   compInteractiveHooked: boolean;
   cornerPinGeometry: CornerPinPreviewGeometry | null;
@@ -311,49 +287,70 @@ export interface NodeState {
   cornerPinInteractiveHooked: boolean;
   rotoGeometry: RotoPreviewGeometry | null;
   rotoHooked: boolean;
-  rotoUi: RotoControlsUi | null;
   roto?: RotoEditState;
   padOutGeometry: PadOutPreviewGeometry | null;
   padOutDrag: PadOutDragState | null;
   padOutInteractiveHooked: boolean;
   padOutSourceWidth: number;
   padOutSourceHeight: number;
-  padOutSourceCanvas: HTMLCanvasElement | null;
   padOutBackendSourceW: number;
   padOutBackendSourceH: number;
   padOutBackendPadL: number;
   padOutBackendPadT: number;
-  joinBackendClipCounts?: Array<{ slot: number; source_count: number; trimmed_count: number; start: number; end: number }>;
-  frameSelectorControls: HTMLDivElement | null;
-  frameSelectorLabel: HTMLDivElement | null;
-  frameSelectorTrimStart: HTMLInputElement | null;
-  frameSelectorTrimEnd: HTMLInputElement | null;
-  frameSelectorHoldFrame: HTMLInputElement | null;
-  frameSelectorRuler: HTMLDivElement | null;
-  frameSelectorSliderBox: HTMLDivElement | null;
-  frameSelectorFill: HTMLDivElement | null;
-  frameSelectorStartHandle: HTMLDivElement | null;
-  frameSelectorEndHandle: HTMLDivElement | null;
-  frameSelectorPlayhead: HTMLDivElement | null;
-  frameSelectorHoldToggle: HTMLButtonElement | null;
-  frameSelectorRepeatToggle: HTMLButtonElement | null;
-  frameSelectorRepeatModeSelect: HTMLSelectElement | null;
-  frameSelectorRepeatCountInput: HTMLInputElement | null;
-  frameSelectorSourceCount: number;
-  frameSelectorHooked: boolean;
-  keyerControls: HTMLDivElement | null;
-  keyerModeButtons: HTMLButtonElement[];
-  keyerInvertButton: HTMLButtonElement | null;
-  keyerInvertMaskButton: HTMLButtonElement | null;
-  keyerBypassButton: HTMLButtonElement | null;
-  keyerPickButton: HTMLButtonElement | null;
-  keyerColorInput: HTMLInputElement | null;
-  keyerToleranceInput: HTMLInputElement | null;
-  keyerSoftnessInput: HTMLInputElement | null;
-  keyerGainInput: HTMLInputElement | null;
-  keyerBlurInput: HTMLInputElement | null;
+  /** Timeline of Frame Range and Append. */
+  timelineCanvas?: HTMLCanvasElement;
+  timelineHooked?: boolean;
+  /** Playback position of these two nodes, followed by the previews after them. */
+  clock?: TimelineClock;
+  animationClock?: { playing: boolean; seconds: number; at: number };
+  /** Frame drawn by the running loop. */
+  loopTick?: number;
+  /** Lengths sent by the last run, by link. */
+  clipTimings?: Map<string, { stamp: string; count: number; fps: number }>;
+  /** Append: slot of each link, to follow the slots ComfyUI renames. */
+  clipLinks?: Map<string, string>;
+  /** Append: full size of each clip drawn so far, by link. */
+  clipSizes?: Map<string, { width: number; height: number }>;
+  selectedClip?: number;
   keyerPicking?: boolean;
   keyerHooked?: boolean;
+}
+
+export interface SourceRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** Pictures saved by a run: `files` covers the `count` frames evenly. */
+export interface SavedPictures {
+  count: number;
+  files: { filename: string; subfolder: string; type: string }[];
+}
+
+export interface RunPictures {
+  count: number;
+  images: HTMLImageElement[];
+}
+
+export interface ViewRun {
+  wiring: string;
+  fps: number;
+  /** Full size of the picture. */
+  width: number;
+  a: RunPictures;
+  b: RunPictures | null;
+  mask: RunPictures | null;
+}
+
+export interface Viewed {
+  a: HTMLCanvasElement;
+  b: HTMLCanvasElement | null;
+  source: "live" | "run" | "missing";
+  /** Without Images/Video B, the last run stands in for it. */
+  sourceB: "input" | "run" | "missing";
+  view: string;
 }
 
 export interface CropPreviewGeometry {
@@ -514,33 +511,6 @@ export interface RotoEditState {
   redo: string[];
 }
 
-export interface RotoControlsUi {
-  controls: HTMLDivElement;
-  toolButtons: Record<string, HTMLButtonElement>;
-  shapeSelect: HTMLSelectElement;
-  opSelect: HTMLSelectElement;
-  visibleButton: HTMLButtonElement;
-  upButton: HTMLButtonElement;
-  downButton: HTMLButtonElement;
-  deleteShapeButton: HTMLButtonElement;
-  featherRange: HTMLInputElement;
-  featherNumber: HTMLInputElement;
-  opacityRange: HTMLInputElement;
-  opacityNumber: HTMLInputElement;
-  frameRange: HTMLInputElement;
-  frameNumber: HTMLInputElement;
-  holdButton: HTMLButtonElement;
-  prevKeyButton: HTMLButtonElement;
-  setKeyButton: HTMLButtonElement;
-  delKeyButton: HTMLButtonElement;
-  nextKeyButton: HTMLButtonElement;
-  keyInfo: HTMLSpanElement;
-  smoothButton: HTMLButtonElement;
-  cornerButton: HTMLButtonElement;
-  undoButton: HTMLButtonElement;
-  redoButton: HTMLButtonElement;
-}
-
 export type CornerPinHandle = "tl" | "tr" | "bl" | "br";
 
 export interface CornerPinDragState {
@@ -582,6 +552,9 @@ export interface MediaState {
   lastBitmapURL?: string;
   lastBitmap?: ImageBitmap;
   videoEl?: HTMLVideoElement;
+  videoInfo?: { file: string; frames: number; fps: number };
+  /** Players driven by a timeline, by key. */
+  players?: Map<string, { video: HTMLVideoElement; url: string; canvas?: HTMLCanvasElement; idle?: number }>;
   lastVideoURL?: string;
   imageCanvas?: HTMLCanvasElement;
   animatedImageCanvas?: HTMLCanvasElement;
@@ -626,6 +599,11 @@ export interface NodeInteractionContext {
   refreshNode(node: ComfyNode): void;
 }
 
+export interface ViewerInteractionContext extends NodeInteractionContext {
+  /** Show a frame and stop on it. */
+  seekFrame(node: ComfyNode, frame: number): void;
+}
+
 export interface CropInteractionContext extends NodeInteractionContext {
   setCropOutputDimensions(node: ComfyNode, width: number, height: number, notify?: boolean): void;
 }
@@ -644,7 +622,6 @@ export interface DrawInteractionContext extends NodeInteractionContext {
   markPreviewInteraction(node: ComfyNode, holdMs?: number): void;
   renderDrawNode(node: ComfyNode, tick: number): Promise<void>;
   ensureDrawCanvasSize(node: ComfyNode, w: number, h: number, persist?: boolean): void;
-  setDrawTool(node: ComfyNode, tool: "brush" | "eraser"): void;
   cloneCanvas(src: HTMLCanvasElement | null): HTMLCanvasElement | null;
   restoreCanvas(target: HTMLCanvasElement | null, snap: HTMLCanvasElement | null): void;
   pushDrawUndoSnapshot(node: ComfyNode, snap: HTMLCanvasElement | null): void;
@@ -654,21 +631,9 @@ export interface DrawInteractionContext extends NodeInteractionContext {
   drawPointerDynamics(node: ComfyNode, event?: PointerEvent): { size: number; opacity: number };
   setDrawBrushSize(node: ComfyNode, size: number): void;
   updateDrawOverlayWidget(node: ComfyNode): void;
-  syncDrawWidgets(node: ComfyNode, changedName?: string): void;
-  syncDarkColorInputUI(input: HTMLInputElement | null, color?: string): void;
-  setDarkColorInputState(input: HTMLInputElement | null, disabled: boolean, hidden?: boolean): void;
 }
 
 // ── Constants ──
-
-export interface OpsConstants {
-  version: number;
-  epsilon: number;
-  luma_weights: number[];
-  gamma_safe_min: number;
-  gamma_max: number;
-  preview_gamma_epsilon: number;
-}
 
 // ── Preview config ──
 
@@ -692,6 +657,9 @@ export interface ScopesOptions {
 
 export interface ScopesResult {
   hist: Uint32Array;
+  histR: Uint32Array;
+  histG: Uint32Array;
+  histB: Uint32Array;
   waveform: Uint32Array;
   waveformR: Uint32Array;
   waveformG: Uint32Array;

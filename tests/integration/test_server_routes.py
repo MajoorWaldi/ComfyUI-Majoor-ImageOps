@@ -51,7 +51,7 @@ def _write_animated(path, fmt, frames=6):
 
 def test_route_registration(local_routes):
     local_routes.register_imageops_routes()
-    assert "/imageops/viewmedia" in MockPromptServer.instance.routes.routes
+    assert {"/imageops/viewmedia", "/imageops/mediainfo"} <= set(MockPromptServer.instance.routes.routes)
 
 
 def test_route_registration_is_idempotent(local_routes):
@@ -61,7 +61,7 @@ def test_route_registration_is_idempotent(local_routes):
     local_routes.register_imageops_routes()
     # A hot-reload calling register_imageops_routes() again must not re-register
     # the route with aiohttp, which would raise on a duplicate route.
-    assert MockPromptServer.instance.routes.get_calls == before + 1
+    assert MockPromptServer.instance.routes.get_calls == before + 2
 
 
 def test_target_size(local_routes):
@@ -96,3 +96,14 @@ def test_transcode_animated_image(local_routes, tmp_path, name, fmt):
     assert len(frames) == 6
     assert float(frames[-1].time) == pytest.approx(0.4, abs=0.02)
     assert not (tmp_path / "out.webm.tmp").exists()
+
+
+def test_media_info_reads_the_file(local_routes, tmp_path):
+    path = str(tmp_path / "clip.mp4")
+    with av.open(path, "w") as container:
+        stream = container.add_stream("libx264", rate=30)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for _ in range(12):
+            container.mux(stream.encode(av.VideoFrame.from_ndarray(np.zeros((48, 64, 3), dtype=np.uint8), format="rgb24")))
+        container.mux(stream.encode())
+    assert local_routes._media_info(path) == {"frames": 12, "fps": 30.0}

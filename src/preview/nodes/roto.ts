@@ -1,18 +1,13 @@
-import type { ComfyNode, RotoControlsUi, RotoDraft, RotoEditState, RotoPreviewGeometry } from "../../types.js";
+import type { ComfyNode, RotoDraft, RotoEditState, RotoPreviewGeometry } from "../../types.js";
 import { resolveImageOpsClassName } from "../shared/classes.js";
-import { styleSoftButton, styleSoftField } from "../shared/dom-styles.js";
 import { evalShape, isAnimated, keyIndexAt, parseDoc, type RotoDoc, type RotoPoint, type RotoShape } from "../shared/roto-shapes.js";
-import { hideWidgetsByName, widgetNumber, widgetString } from "../shared/widgets.js";
+import { mediaConnected } from "../shared/video-edit.js";
+import { setControl, setControlLabel, showWidgets, widgetNumber, widgetString } from "../shared/widgets.js";
 
 export const NODE_CLASS = "ImageOpsRoto";
 
-export const TOOLS = [
-  { id: "select", label: "Select", title: "Select / edit points (V). Double-click a segment to add a point, Delete removes." },
-  { id: "bezier", label: "Bezier", title: "Click to add points, drag to pull handles. Click the first point or press Enter to close, Esc to cancel (B)." },
-  { id: "ellipse", label: "Ellipse", title: "Drag to draw an ellipse, hold Shift for a circle (E)." },
-  { id: "rect", label: "Rect", title: "Drag to draw a rectangle, hold Shift for a square (R)." },
-  { id: "free", label: "Free", title: "Draw freehand, the stroke becomes a smooth closed bezier (F)." },
-];
+/** Shortcuts on the canvas: V, B, E, R, F. */
+export const TOOLS: Record<string, string> = { v: "select", b: "bezier", e: "ellipse", r: "rect", f: "free" };
 
 const OP_COLORS: Record<string, string> = {
   add: "98, 224, 255",
@@ -48,11 +43,6 @@ export function getRotoInfoText(node: ComfyNode, width: number, height: number):
   const count = parseDoc(widgetString(node, "shapes", "")).shapes.length;
   const hold = node?.__imageops_state?.roto?.hold;
   return `Roto (${count} shape${count === 1 ? "" : "s"}, ${width}x${height}${hold != null ? `, frame ${hold}` : ""})`;
-}
-
-export function hideRotoWidgets(node: ComfyNode): void {
-  if (!isNode(node)) return;
-  hideWidgetsByName(node, "shapes");
 }
 
 export function rotoToCanvas(geometry: RotoPreviewGeometry, x: number, y: number): { x: number; y: number } {
@@ -185,207 +175,58 @@ export function drawRotoBounds(
   return geometry;
 }
 
-function makeButton(label: string, title?: string): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = label;
-  button.title = title ?? "";
-  styleSoftButton(button, false);
-  return button;
+/** Shapes can share a name, so the list numbers them in drawing order. */
+export function rotoShapeLabel(doc: RotoDoc, shape: RotoShape): string {
+  return `${doc.shapes.indexOf(shape) + 1}. ${shape.name || shape.id}`;
 }
 
-function makeRow(): HTMLDivElement {
-  const row = document.createElement("div");
-  row.style.display = "flex";
-  row.style.flexWrap = "wrap";
-  row.style.alignItems = "center";
-  row.style.gap = "4px";
-  return row;
-}
-
-function makeLabel(text: string): HTMLSpanElement {
-  const label = document.createElement("span");
-  label.textContent = text;
-  label.style.fontSize = "11px";
-  label.style.opacity = "0.78";
-  label.style.minWidth = "44px";
-  return label;
-}
-
-function makeRange(min: number, max: number, step: number, width = "90px"): HTMLInputElement {
-  const input = document.createElement("input");
-  input.type = "range";
-  input.min = String(min);
-  input.max = String(max);
-  input.step = String(step);
-  input.style.flex = `1 1 ${width}`;
-  input.style.minWidth = "60px";
-  return input;
-}
-
-function makeNumber(width = "56px"): HTMLInputElement {
-  const input = document.createElement("input");
-  input.type = "number";
-  styleSoftField(input);
-  input.style.width = width;
-  return input;
-}
-
-export function createRotoControlsUi(): RotoControlsUi {
-  const controls = document.createElement("div");
-  controls.style.marginTop = "8px";
-  controls.style.display = "flex";
-  controls.style.flexDirection = "column";
-  controls.style.gap = "6px";
-  controls.style.padding = "0 4px";
-  controls.style.width = "100%";
-  controls.style.boxSizing = "border-box";
-
-  const toolRow = makeRow();
-  const toolButtons: Record<string, HTMLButtonElement> = {};
-  for (const tool of TOOLS) {
-    const button = makeButton(tool.label, tool.title);
-    toolButtons[tool.id] = button;
-    toolRow.appendChild(button);
-  }
-
-  const shapeRow = makeRow();
-  const shapeSelect = document.createElement("select");
-  styleSoftField(shapeSelect);
-  shapeSelect.style.flex = "1 1 100px";
-  const opSelect = document.createElement("select");
-  styleSoftField(opSelect);
-  for (const op of ["add", "subtract", "intersect"]) {
-    const option = document.createElement("option");
-    option.value = op;
-    option.textContent = op;
-    opSelect.appendChild(option);
-  }
-  const visibleButton = makeButton("Hide", "Toggle shape visibility");
-  const upButton = makeButton("▲", "Move shape up (drawn later)");
-  const downButton = makeButton("▼", "Move shape down");
-  const deleteShapeButton = makeButton("Delete", "Delete shape");
-  shapeRow.append(shapeSelect, opSelect, visibleButton, upButton, downButton, deleteShapeButton);
-
-  const shapeFeatherRow = makeRow();
-  const featherRange = makeRange(0, 128, 0.5);
-  const featherNumber = makeNumber();
-  const opacityRange = makeRange(0, 1, 0.01);
-  const opacityNumber = makeNumber();
-  opacityNumber.step = "0.05";
-  shapeFeatherRow.append(makeLabel("Feather"), featherRange, featherNumber, makeLabel("Opacity"), opacityRange, opacityNumber);
-
-  const frameRow = makeRow();
-  const frameRange = makeRange(0, 100, 1);
-  const frameNumber = makeNumber();
-  frameNumber.step = "1";
-  const holdButton = makeButton("Live", "Live follows playback. Click to hold on a frame for editing and keyframing.");
-  frameRow.append(makeLabel("Frame"), frameRange, frameNumber, holdButton);
-
-  const keyRow = makeRow();
-  const prevKeyButton = makeButton("◀ Key", "Jump to previous keyframe");
-  const setKeyButton = makeButton("◆ Set key", "Add a keyframe for the selected shape at this frame (K)");
-  const delKeyButton = makeButton("✕ Key", "Delete the keyframe at this frame");
-  const nextKeyButton = makeButton("Key ▶", "Jump to next keyframe");
-  const keyInfo = makeLabel("");
-  keyInfo.style.minWidth = "0";
-  keyRow.append(prevKeyButton, setKeyButton, delKeyButton, nextKeyButton, keyInfo);
-
-  const pointRow = makeRow();
-  const smoothButton = makeButton("Smooth", "Make the selected point smooth (S)");
-  const cornerButton = makeButton("Corner", "Make the selected point a sharp corner (C)");
-  const undoButton = makeButton("Undo", "Ctrl+Z");
-  const redoButton = makeButton("Redo", "Ctrl+Shift+Z");
-  pointRow.append(smoothButton, cornerButton, undoButton, redoButton);
-
-  controls.append(toolRow, shapeRow, shapeFeatherRow, frameRow, keyRow, pointRow);
-  return {
-    controls,
-    toolButtons,
-    shapeSelect,
-    opSelect,
-    visibleButton,
-    upButton,
-    downButton,
-    deleteShapeButton,
-    featherRange,
-    featherNumber,
-    opacityRange,
-    opacityNumber,
-    frameRange,
-    frameNumber,
-    holdButton,
-    prevKeyButton,
-    setKeyButton,
-    delKeyButton,
-    nextKeyButton,
-    keyInfo,
-    smoothButton,
-    cornerButton,
-    undoButton,
-    redoButton,
-  };
-}
-
-function setValueIfIdle(input: HTMLInputElement, value: number): void {
-  if (document.activeElement !== input) input.value = String(value);
-}
-
+/** Show the selected shape in the native widgets, and hide the actions that have nothing to act on. */
 export function syncRotoControls(node: ComfyNode, frameCountHint = 0): void {
   const st = node?.__imageops_state;
-  const ui = st?.rotoUi;
-  if (!st || !ui) return;
+  if (!st) return;
   const rs = getRotoState(node);
   const doc = parseDoc(widgetString(node, "shapes", ""));
   if (rs.shapeId && !doc.shapes.some((s) => s.id === rs.shapeId)) {
     rs.shapeId = null;
     rs.pointIndex = null;
   }
-  for (const tool of TOOLS) styleSoftButton(ui.toolButtons[tool.id], rs.tool === tool.id);
-  const signature = doc.shapes.map((s) => `${s.id}:${s.name}`).join("|");
-  if (ui.shapeSelect.dataset.signature !== signature) {
-    ui.shapeSelect.dataset.signature = signature;
-    ui.shapeSelect.replaceChildren();
-    for (const shape of doc.shapes) {
-      const option = document.createElement("option");
-      option.value = shape.id;
-      option.textContent = shape.name || shape.id;
-      ui.shapeSelect.appendChild(option);
-    }
-  }
   const shape = getSelectedShape(node, doc);
-  ui.shapeSelect.value = shape?.id ?? "";
-  const shapeControls: Array<HTMLButtonElement | HTMLInputElement | HTMLSelectElement> = [
-    ui.opSelect, ui.visibleButton, ui.upButton, ui.downButton, ui.deleteShapeButton, ui.featherRange, ui.featherNumber,
-    ui.opacityRange, ui.opacityNumber, ui.setKeyButton, ui.delKeyButton, ui.prevKeyButton, ui.nextKeyButton,
-  ];
-  for (const el of shapeControls) el.disabled = !shape;
+  const position = shape ? doc.shapes.indexOf(shape) : -1;
+  const onKey = !!shape && keyIndexAt(shape, getRotoKeyFrame(node)) >= 0;
+  const freeCanvas = !mediaConnected(node);
+  showWidgets(node, {
+    shapes: false,
+    width: freeCanvas,
+    height: freeCanvas,
+    shape: doc.shapes.length > 0,
+    shape_operation: !!shape,
+    shape_visible: !!shape,
+    shape_feather: !!shape,
+    shape_opacity: !!shape,
+    shape_up: !!shape && position < doc.shapes.length - 1,
+    shape_down: position > 0,
+    delete_shape: !!shape,
+    set_key: !!shape && !onKey,
+    delete_key: !!shape && onKey && shape.keys.length > 1,
+    previous_key: !!shape && isAnimated(shape),
+    next_key: !!shape && isAnimated(shape),
+    smooth_point: !!shape && rs.pointIndex != null,
+    corner_point: !!shape && rs.pointIndex != null,
+    undo: rs.undo.length > 0,
+    redo: rs.redo.length > 0,
+  });
+  setControl(node, "tool", rs.tool);
+  setControl(node, "shape", shape ? rotoShapeLabel(doc, shape) : "none", { values: ["none", ...doc.shapes.map((entry) => rotoShapeLabel(doc, entry))] });
   if (shape) {
-    ui.opSelect.value = shape.op;
-    ui.visibleButton.textContent = shape.visible ? "Hide" : "Show";
-    ui.featherRange.value = String(Math.min(128, shape.feather));
-    setValueIfIdle(ui.featherNumber, shape.feather);
-    ui.opacityRange.value = String(shape.opacity);
-    setValueIfIdle(ui.opacityNumber, shape.opacity);
+    setControl(node, "shape_operation", shape.op);
+    setControl(node, "shape_visible", shape.visible);
+    setControl(node, "shape_feather", shape.feather);
+    setControl(node, "shape_opacity", shape.opacity);
+    setControlLabel(node, "set_key", isAnimated(shape) ? `Set key (${shape.keys.length} keys)` : "Set key");
   }
-  const held = rs.hold != null;
-  styleSoftButton(ui.holdButton, held);
-  ui.holdButton.textContent = held ? "Hold" : "Live";
   const frame = rs.hold ?? (Number.isFinite(st.previewFrameIndex) ? st.previewFrameIndex! : 0);
   const lastKey = shape ? shape.keys[shape.keys.length - 1].f : 0;
   const count = Math.max(frameCountHint, Number(st.previewFrameCount) || 0, 1);
-  ui.frameRange.max = String(Math.max(count - 1, lastKey, frame, 1));
-  ui.frameRange.value = String(frame);
-  setValueIfIdle(ui.frameNumber, frame);
-  if (shape) {
-    const onKey = keyIndexAt(shape, getRotoKeyFrame(node)) >= 0;
-    ui.keyInfo.textContent = isAnimated(shape) ? `${shape.keys.length} keys${onKey ? " • key here" : ""}` : "static";
-    ui.delKeyButton.disabled = !onKey || shape.keys.length <= 1;
-    ui.setKeyButton.disabled = onKey;
-  } else {
-    ui.keyInfo.textContent = "";
-  }
-  ui.undoButton.disabled = rs.undo.length === 0;
-  ui.redoButton.disabled = rs.redo.length === 0;
-  ui.smoothButton.disabled = ui.cornerButton.disabled = !shape || rs.pointIndex == null;
+  setControl(node, "hold_frame", rs.hold != null);
+  setControl(node, "frame", frame, { max: Math.max(count - 1, lastKey, frame, 1) });
 }

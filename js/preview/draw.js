@@ -230,16 +230,6 @@ async function drawOverlayPayload(ctx, overlayData, width, height, opacity = 1) 
   ctx.drawImage(image, x, y, drawWidth, drawHeight);
   ctx.restore();
 }
-async function loadOverlayCanvas(overlayData, width, height) {
-  const canvas = makeCanvas(width, height);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return canvas;
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  await drawOverlayPayload(ctx, overlayData, canvas.width, canvas.height);
-  return canvas;
-}
 async function resolveDrawOverlayCanvas(node, width, height) {
   const targetWidth = normalizeCanvasDimension(width, 1);
   const targetHeight = normalizeCanvasDimension(height, 1);
@@ -306,7 +296,6 @@ export {
   clampDrawSize,
   clampDrawSoftness,
   createOffscreenCanvas,
-  loadOverlayCanvas,
   makeCanvas,
   makeSolidBackgroundCanvas,
   normalizeDrawColor,

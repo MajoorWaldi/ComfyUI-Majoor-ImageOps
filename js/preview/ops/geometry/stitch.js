@@ -1,111 +1,112 @@
-import { resolveConnectedString, strAny, numAny, boolAny } from "../../graph.js";
+import { numAny } from "../../graph.js";
 import { makeCanvas } from "../../renderer.js";
-import { parseHexColor } from "../color.js";
-import { blurMaskAlphaCanvas, buildMaskAlphaCanvas, compositeProcessedWithMask, computeMaskBounds, maskCanvasToPreviewCanvas, markPreparedMaskCanvas } from "../masks.js";
-import { fitCanvas, resizeWithMode } from "./canvas-basics.js";
-function cropStitch(ctx, W, node, inputs = [], frameIndex = 0) {
-  if (inputs.length < 2) return inputs[0] ?? ctx.canvas;
-  const rendered = renderCropStitchCanvases(node, inputs, frameIndex);
-  return composeCropStitchPreview(rendered.image, rendered.crop, rendered.mask, rendered.bbox);
+import { gaussianRaster, readRaster, writeRaster } from "../../shared/raster.js";
+import { ensureState } from "../../shared/state.js";
+import { proxyScale } from "../../source.js";
+import { stitchBox, stitchMaskInCrop, stitchRunPicture } from "../../nodes/crop-stitch.js";
+import { growMatte, parseHexColor } from "../color.js";
+import { buildMaskAlphaCanvas, computeMaskBounds, markPreparedMaskCanvas } from "../masks.js";
+import { cropRectCanvas, fitCanvas, resizeWithMode } from "./canvas-basics.js";
+function onProxy(box, canvas) {
+  const scale = proxyScale(canvas);
+  const x = Math.min(canvas.width - 1, Math.round(box.x * scale));
+  const y = Math.min(canvas.height - 1, Math.round(box.y * scale));
+  return { x, y, width: Math.max(1, Math.min(canvas.width, Math.round((box.x + box.width) * scale)) - x), height: Math.max(1, Math.min(canvas.height, Math.round((box.y + box.height) * scale)) - y) };
 }
-function parseCropStitchBBox(node, sourceWidth, sourceHeight, frameIndex = 0) {
-  const raw = resolveConnectedString(node, "crop_bbox") ?? strAny(node, ["crop_bbox", "bbox"], "");
-  if (!raw) return null;
-  let payload = raw;
-  try {
-    payload = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  const root = Array.isArray(payload) ? payload[0] : payload;
-  if (!root || typeof root !== "object") return null;
-  const obj = root;
-  const frames = Array.isArray(obj.frames) ? obj.frames : null;
-  const bbox = frames ? frames[Math.max(0, Math.min(frames.length - 1, Math.round(frameIndex)))] : obj.bbox;
-  if (!bbox || typeof bbox !== "object") return null;
-  const width = Math.max(1, Math.min(sourceWidth, Math.round(Number(bbox.width) || sourceWidth)));
-  const height = Math.max(1, Math.min(sourceHeight, Math.round(Number(bbox.height) || sourceHeight)));
-  const x = Math.max(0, Math.min(sourceWidth - width, Math.round(Number(bbox.x) || 0)));
-  const y = Math.max(0, Math.min(sourceHeight - height, Math.round(Number(bbox.y) || 0)));
-  return { x, y, width, height };
+function maskBox(mask, { width, height }) {
+  return (mask && computeMaskBounds(buildMaskAlphaCanvas(mask, width, height))) ?? { x: 0, y: 0, width, height };
 }
-function cropStitchBBoxFromMask(maskCanvas, width, height) {
-  if (!maskCanvas) return { x: 0, y: 0, width, height };
-  const fittedMask = buildMaskAlphaCanvas(maskCanvas, width, height);
-  const bounds = computeMaskBounds(fittedMask);
-  return bounds ?? { x: 0, y: 0, width, height };
+function placeMask(mask, box, { width, height }) {
+  const placed = makeCanvas(width, height);
+  placed.getContext("2d", { willReadFrequently: true }).drawImage(buildMaskAlphaCanvas(mask, box.width, box.height), box.x, box.y);
+  return markPreparedMaskCanvas(placed);
 }
-function makeCropStitchRectMask(width, height, bbox) {
-  const mask = makeCanvas(width, height);
-  const mctx = mask.getContext("2d", { willReadFrequently: true });
-  mctx.clearRect(0, 0, width, height);
-  mctx.fillStyle = "#ffffff";
-  mctx.fillRect(bbox.x, bbox.y, bbox.width, bbox.height);
-  return markPreparedMaskCanvas(mask);
-}
-function renderCropStitchCanvases(node, inputs, frameIndex = 0) {
-  const original = inputs[0] ?? makeCanvas(1, 1);
-  const crop = inputs[1] ?? original;
-  const width = Math.max(1, original.width || 1);
-  const height = Math.max(1, original.height || 1);
-  const cropMaskInput = inputs[2] ?? null;
-  const bbox = parseCropStitchBBox(node, width, height, frameIndex) ?? cropStitchBBoxFromMask(cropMaskInput, width, height);
-  const fittedCrop = fitCanvas(crop, bbox.width, bbox.height);
-  const stitchLayer = makeCanvas(width, height);
-  const layerCtx = stitchLayer.getContext("2d", { willReadFrequently: true });
-  layerCtx.clearRect(0, 0, width, height);
-  layerCtx.drawImage(fittedCrop, bbox.x, bbox.y, bbox.width, bbox.height);
-  let mask = cropMaskInput ? buildMaskAlphaCanvas(cropMaskInput, width, height) : makeCropStitchRectMask(width, height, bbox);
-  const feather = Math.max(0, Math.round(numAny(node, ["feather"], 0, frameIndex)));
-  if (feather > 0) mask = blurMaskAlphaCanvas(mask, feather);
-  const image = boolAny(node, ["bypass"], false, frameIndex) ? original : compositeProcessedWithMask(original, stitchLayer, mask);
-  return { image, mask, crop: fittedCrop, bbox };
-}
-function drawCropStitchPanel(ctx, source, x, y, width, height, label, bbox) {
-  ctx.save();
-  ctx.fillStyle = "rgba(0,0,0,0.45)";
-  ctx.fillRect(x, y, width, height);
-  ctx.strokeStyle = "rgba(255,255,255,0.16)";
-  ctx.strokeRect(x + 0.5, y + 0.5, width - 1, height - 1);
-  const scale = Math.min(width / Math.max(1, source.width || 1), height / Math.max(1, source.height || 1));
-  const drawWidth = Math.max(1, Math.round((source.width || 1) * scale));
-  const drawHeight = Math.max(1, Math.round((source.height || 1) * scale));
-  const dx = x + Math.round((width - drawWidth) / 2);
-  const dy = y + Math.round((height - drawHeight) / 2);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(source, dx, dy, drawWidth, drawHeight);
-  if (bbox) {
-    const sx = drawWidth / Math.max(1, source.width || 1);
-    const sy = drawHeight / Math.max(1, source.height || 1);
-    ctx.strokeStyle = "rgba(235,239,140,0.96)";
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([5, 3]);
-    ctx.strokeRect(dx + bbox.x * sx + 0.5, dy + bbox.y * sy + 0.5, bbox.width * sx, bbox.height * sy);
-  }
-  ctx.setLineDash([]);
-  ctx.fillStyle = "rgba(0,0,0,0.62)";
-  ctx.fillRect(x, y, Math.min(width, 92), 20);
-  ctx.fillStyle = "rgba(255,255,255,0.9)";
-  ctx.font = "11px sans-serif";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, x + 7, y + 10);
-  ctx.restore();
-}
-function composeCropStitchPreview(image, crop, mask, bbox) {
-  const maskPreview = maskCanvasToPreviewCanvas(mask);
-  const mainW = Math.max(1, image.width || 1);
-  const mainH = Math.max(1, image.height || 1);
-  const gap = Math.max(8, Math.round(Math.min(mainW, mainH) * 0.025));
-  const sideW = Math.max(96, Math.round(mainW * 0.42));
-  const sideH = Math.max(64, Math.round((mainH - gap) / 2));
-  const output = makeCanvas(mainW + gap + sideW, Math.max(mainH, sideH * 2 + gap));
+function matchBorder(patch, covered, amount) {
+  const { width, height } = covered;
+  const output = makeCanvas(width, height);
   const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.fillStyle = "#111111";
-  octx.fillRect(0, 0, output.width, output.height);
-  drawCropStitchPanel(octx, image, 0, 0, mainW, output.height, "Stitched", bbox);
-  drawCropStitchPanel(octx, crop, mainW + gap, 0, sideW, sideH, "Edited crop");
-  drawCropStitchPanel(octx, maskPreview, mainW + gap, sideH + gap, sideW, sideH, "Crop mask");
+  octx.drawImage(patch, 0, 0);
+  const image = octx.getImageData(0, 0, width, height);
+  const border = Math.max(1, Math.floor(Math.min(height, width) / 8));
+  const shift = [0, 0, 0];
+  let count = 0;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      if (x >= border && y >= border && x < width - border && y < height - border) continue;
+      const index = (y * width + x) * 4;
+      for (let c = 0; c < 3; c++) shift[c] += covered.data[index + c] - image.data[index + c];
+      count++;
+    }
+  }
+  for (let index = 0; index < image.data.length; index++) {
+    if ((index & 3) < 3) image.data[index] += shift[index & 3] / count * amount;
+  }
+  octx.putImageData(image, 0, 0);
+  return output;
+}
+function cropStitch(node, original, crop, mask, box, maskInCrop, frameIndex = 0) {
+  const { width, height } = original;
+  const pixels = proxyScale(original);
+  const bbox = box ? onProxy(box, original) : maskBox(mask, original);
+  const area = mask && maskInCrop ? placeMask(mask, bbox, original) : mask;
+  let patch = crop ? fitCanvas(crop, bbox.width, bbox.height) : cropRectCanvas(original, bbox.x, bbox.y, bbox.width, bbox.height);
+  const matching = numAny(node, ["edge_color_match"], 0, frameIndex);
+  if (matching > 0) {
+    const covered = original.getContext("2d", { willReadFrequently: true }).getImageData(bbox.x, bbox.y, bbox.width, bbox.height);
+    patch = matchBorder(patch, covered, matching);
+  }
+  const inside = (x, y) => x >= bbox.x && y >= bbox.y && x < bbox.x + bbox.width && y < bbox.y + bbox.height;
+  const layer = makeCanvas(width, height);
+  layer.getContext("2d", { willReadFrequently: true }).drawImage(patch, bbox.x, bbox.y);
+  const coverage = readRaster(layer).data;
+  let matte = readRaster(area ? buildMaskAlphaCanvas(area, width, height) : layer);
+  for (let index = 0; index < coverage.length; index += 4) {
+    if (!inside(index / 4 % width, Math.floor(index / 4 / width))) matte.data[index + 3] = 0;
+    else if (!area) matte.data[index + 3] = 1;
+  }
+  growMatte(matte, numAny(node, ["edge_grow"], 0, frameIndex) * pixels);
+  const feather = Math.round(numAny(node, ["feather"], 0, frameIndex)) * pixels;
+  if (feather > 0) {
+    growMatte(matte, -feather);
+    matte = gaussianRaster(matte, feather / 3);
+  }
+  for (let index = 0; index < coverage.length; index += 4) matte.data.fill(matte.data[index + 3] * coverage[index + 3], index, index + 4);
+  const coverageMask = markPreparedMaskCanvas(writeRaster(matte));
+  const straight = readRaster(layer, { premultiply: false });
+  for (let index = 3; index < coverage.length; index += 4) straight.data[index] = matte.data[index];
+  return { image: compositeOver(original, writeRaster(straight, { premultiplied: false })), mask: coverageMask, box: box ?? { x: Math.round(bbox.x / pixels), y: Math.round(bbox.y / pixels), width: Math.round(bbox.width / pixels), height: Math.round(bbox.height / pixels) } };
+}
+async function renderCropStitch(node, inputs, frame, outputSlot, isLive = () => true) {
+  const [original] = inputs;
+  const connected = ["original", "crop", "crop_mask"].map((name) => (node.inputs ?? []).findIndex((input) => input.name === name && input.link != null)).filter((index) => index >= 0);
+  const at = (name) => connected.findIndex((index) => node.inputs[index].name === name);
+  const picture = async (name) => {
+    const position = at(name);
+    if (position < 0) return null;
+    return isLive(connected[position]) ? inputs[position] : await stitchRunPicture(node, name === "crop" ? "crop" : "mask", frame);
+  };
+  const live = at("crop") >= 0 && isLive(connected[at("crop")]);
+  const crop = await picture("crop");
+  const scale = proxyScale(original);
+  const [width, height] = [Math.round(original.width / scale), Math.round(original.height / scale)];
+  const box = stitchBox(node, width, height, frame, !live);
+  const now = stitchBox(node, width, height, frame, false);
+  const result = box === null ? { image: original, mask: makeCanvas(original.width, original.height), box: null } : cropStitch(node, original, crop, await picture("crop_mask"), box, stitchMaskInCrop(node, frame), frame);
+  ensureState(node).stitch = {
+    original,
+    crop: crop ?? original,
+    mask: result.mask,
+    box: result.box,
+    source: live ? "live" : crop ? "run" : "missing",
+    moved: !!box && !!now && ["x", "y", "width", "height"].some((key) => box[key] !== now[key])
+  };
+  return outputSlot === 1 ? result.mask : result.image;
+}
+function compositeOver(base, layer) {
+  const output = makeCanvas(base.width, base.height);
+  const octx = output.getContext("2d", { willReadFrequently: true });
+  octx.drawImage(base, 0, 0);
+  octx.drawImage(layer, 0, 0);
   return output;
 }
 function stitchCanvases(a, b, direction, spacingWidth, spacingColor, matchSize) {
@@ -135,12 +136,7 @@ function stitchCanvases(a, b, direction, spacingWidth, spacingColor, matchSize) 
   return output;
 }
 export {
-  composeCropStitchPreview,
   cropStitch,
-  cropStitchBBoxFromMask,
-  drawCropStitchPanel,
-  makeCropStitchRectMask,
-  parseCropStitchBBox,
-  renderCropStitchCanvases,
+  renderCropStitch,
   stitchCanvases
 };

@@ -28,25 +28,7 @@ function setUiState(nodeClass, key, value) {
   } catch {
   }
 }
-function clearUiState(nodeClass, key) {
-  const ls = safeGet();
-  if (!ls) return;
-  try {
-    ls.removeItem(buildKey(nodeClass, key));
-  } catch {
-  }
-}
-function bindCollapsibleToUiState(element, nodeClass, key, defaultOpen = true) {
-  if (!element) return;
-  const stored = getUiState(nodeClass, key, defaultOpen);
-  element.open = stored;
-  element.addEventListener("toggle", () => {
-    setUiState(nodeClass, key, element.open);
-  });
-}
 export {
-  bindCollapsibleToUiState,
-  clearUiState,
   getUiState,
   setUiState
 };

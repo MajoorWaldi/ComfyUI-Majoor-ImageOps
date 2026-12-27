@@ -1,144 +1,102 @@
 const IMAGEOPS_NODE_METADATA = [
   {
     "className": "ImageOpsColorAjust",
-    "ui": "custom",
-    "minPreviewHeight": 490
-  },
-  {
-    "className": "ImageOpsBlur",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsCameraShake",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsChannel",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsCornerPin",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsComp",
-    "ui": "custom",
-    "minPreviewHeight": 400
-  },
-  {
-    "className": "ImageOpsConstant",
-    "ui": "custom",
-    "minPreviewHeight": 390
-  },
-  {
-    "className": "ImageOpsCrop",
-    "ui": "custom"
-  },
-  {
-    "className": "ImageOpsCropStitch",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsDistort",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsDraw",
-    "ui": "custom",
-    "minPreviewHeight": 220
-  },
-  {
-    "className": "ImageOpsFrameRange",
-    "ui": "custom",
-    "minPreviewHeight": 390
-  },
-  {
-    "className": "ImageOpsGrain",
-    "ui": "custom",
-    "minPreviewHeight": 390
-  },
-  {
-    "className": "ImageOpsTransform",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsInvert",
-    "ui": "native"
-  },
-  {
-    "className": "ImageOpsAppend",
-    "ui": "custom",
-    "minPreviewHeight": 430
-  },
-  {
-    "className": "ImageOpsKeyer",
-    "ui": "custom",
     "minPreviewHeight": 420
   },
   {
-    "className": "ImageOpsClamp",
-    "ui": "native"
+    "className": "ImageOpsBlur"
   },
   {
-    "className": "ImageOpsMerge",
-    "ui": "native"
+    "className": "ImageOpsCameraShake"
   },
   {
-    "className": "ImageOpsMaskConvert",
-    "ui": "native"
+    "className": "ImageOpsChannel"
   },
   {
-    "className": "ImageOpsNoise",
-    "ui": "native"
+    "className": "ImageOpsCornerPin"
   },
   {
-    "className": "ImageOpsPadOut",
-    "ui": "custom",
-    "minPreviewHeight": 430
+    "className": "ImageOpsComp"
   },
   {
-    "className": "ImageOpsPreview",
-    "ui": "custom",
-    "minPreviewHeight": 360
+    "className": "ImageOpsConstant"
   },
   {
-    "className": "ImageOpsRamp",
-    "ui": "custom",
-    "minPreviewHeight": 430
+    "className": "ImageOpsCrop"
   },
   {
-    "className": "ImageOpsSpherize",
-    "ui": "native"
+    "className": "ImageOpsCropStitch"
   },
   {
-    "className": "ImageOpsText",
-    "ui": "custom",
-    "minPreviewHeight": 470
+    "className": "ImageOpsDistort"
   },
   {
-    "className": "ImageOpsVignette",
-    "ui": "native"
+    "className": "ImageOpsDraw"
   },
   {
-    "className": "ImageOpsChromaticAberration",
-    "ui": "native"
+    "className": "ImageOpsFrameRange",
+    "minPreviewHeight": 380
   },
   {
-    "className": "ImageOpsBloom",
-    "ui": "native"
+    "className": "ImageOpsGrain"
   },
   {
-    "className": "ImageOpsDefocus",
-    "ui": "native"
+    "className": "ImageOpsTransform"
   },
   {
-    "className": "ImageOpsRoto",
-    "ui": "custom",
-    "minPreviewHeight": 560
+    "className": "ImageOpsInvert"
+  },
+  {
+    "className": "ImageOpsAppend",
+    "minPreviewHeight": 380
+  },
+  {
+    "className": "ImageOpsKeyer"
+  },
+  {
+    "className": "ImageOpsClamp"
+  },
+  {
+    "className": "ImageOpsMerge"
+  },
+  {
+    "className": "ImageOpsMaskConvert"
+  },
+  {
+    "className": "ImageOpsNoise"
+  },
+  {
+    "className": "ImageOpsPadOut"
+  },
+  {
+    "className": "ImageOpsPreview"
+  },
+  {
+    "className": "ImageOpsRamp"
+  },
+  {
+    "className": "ImageOpsSpherize"
+  },
+  {
+    "className": "ImageOpsText"
+  },
+  {
+    "className": "ImageOpsVignette"
+  },
+  {
+    "className": "ImageOpsChromaticAberration"
+  },
+  {
+    "className": "ImageOpsBloom"
+  },
+  {
+    "className": "ImageOpsDefocus"
+  },
+  {
+    "className": "ImageOpsRoto"
   }
 ];
 const IMAGEOPS_DEFAULT_PREVIEW_MIN_HEIGHT = 320;
-const IMAGEOPS_DEFAULT_NODE_WIDTH = 360;
 const IMAGEOPS_CLASS_ALIASES = /* @__PURE__ */ new Map([
   [
     "checker",
@@ -155,7 +113,6 @@ const IMAGEOPS_CLASS_ALIASES = /* @__PURE__ */ new Map([
 ]);
 export {
   IMAGEOPS_CLASS_ALIASES,
-  IMAGEOPS_DEFAULT_NODE_WIDTH,
   IMAGEOPS_DEFAULT_PREVIEW_MIN_HEIGHT,
   IMAGEOPS_NODE_METADATA
 };

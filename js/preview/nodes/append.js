@@ -1,281 +1,131 @@
-import { getUpstreamNode } from "../graph.js";
-import { styleSoftButton } from "../shared/dom-styles.js";
-import { getNodeVideoTiming } from "../shared/video.js";
-import { findWidget, hideWidgetForGood, setWidgetStringValue } from "../shared/widgets.js";
-import { getFrameSelectorOutputCount as getFrameSelectorEffectiveOutputCount, getUpstreamFrameCount, isNode as isFrameSelectorNode } from "./frame-range.js";
+import { clampFrame, conformIndices, joinOverlaps } from "../core/timeline.js";
+import { clipTiming, isVideoLink } from "../core/video.js";
+import { findWidget, setWidgetStringValue, showWidgets, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
 const NODE_CLASS = "ImageOpsAppend";
 function isNode(node) {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
 }
-function createJoinControlsUi() {
-  const controls = document.createElement("div");
-  controls.style.marginTop = "8px";
-  controls.style.display = "grid";
-  controls.style.gap = "6px";
-  const top = document.createElement("div");
-  top.style.display = "grid";
-  top.style.gridTemplateColumns = "auto minmax(0,1fr)";
-  top.style.gap = "6px";
-  top.style.alignItems = "center";
-  const addButton = document.createElement("button");
-  addButton.type = "button";
-  addButton.textContent = "+ Clip";
-  styleSoftButton(addButton, false);
-  const hint = document.createElement("div");
-  hint.textContent = "Trim each clip before concatenation";
-  hint.style.fontSize = "11px";
-  hint.style.opacity = "0.72";
-  top.appendChild(addButton);
-  top.appendChild(hint);
-  const trimList = document.createElement("div");
-  trimList.style.display = "grid";
-  trimList.style.gap = "6px";
-  controls.appendChild(top);
-  controls.appendChild(trimList);
-  return {
-    controls,
-    addButton,
-    trimList
+function connectedSlots(node) {
+  return (node.inputs ?? []).flatMap((input, inputIndex) => {
+    const match = /^clips\.(image_\d+)$/.exec(String(input?.name ?? ""));
+    return match && input.link != null ? [{ slot: match[1], inputIndex, link: String(input.link) }] : [];
+  });
+}
+function savedClips(node) {
+  try {
+    const clips = JSON.parse(widgetString(node, "edit", "{}")).clips;
+    return Array.isArray(clips) ? clips.map((clip) => ({ slot: String(clip.slot), in: Math.round(Number(clip.in ?? 0)), out: Math.round(Number(clip.out ?? -1)), ...clip.gain == null ? {} : { gain: Number(clip.gain) } })) : [];
+  } catch {
+    return [];
+  }
+}
+function readEdit(node) {
+  const saved = savedClips(node);
+  return saved.length ? saved : connectedSlots(node).map(({ slot }) => ({ slot, in: 0, out: -1 }));
+}
+function writeEdit(node, clips) {
+  setWidgetStringValue(findWidget(node, "edit"), JSON.stringify({ version: 2, clips }));
+}
+function followLinks(node) {
+  const st = node.__imageops_state;
+  if (!st) return;
+  const known = st.clipLinks;
+  const current = new Map(connectedSlots(node).map(({ slot, link }) => [link, slot]));
+  st.clipLinks = current;
+  const saved = savedClips(node);
+  if (!known || !saved.length) return;
+  const added = [...current].filter(([link]) => !known.has(link)).map(([, slot]) => slot);
+  const moved = new Map([...known].filter(([link]) => current.has(link)).map(([link, slot]) => [slot, current.get(link)]));
+  const taken = new Set(moved.values());
+  const clips = saved.flatMap((clip) => {
+    const slot = moved.get(clip.slot) ?? clip.slot;
+    return moved.has(clip.slot) || !taken.has(slot) ? [{ ...clip, slot }] : [];
+  });
+  const placed = new Set(clips.map((clip) => clip.slot));
+  for (const slot of added) if (!placed.has(slot)) clips.push({ slot, in: 0, out: -1 });
+  const next = JSON.stringify(clips);
+  if (next !== JSON.stringify(saved)) writeEdit(node, clips);
+}
+function readSequence(node) {
+  const connected = new Map(connectedSlots(node).map((entry) => [entry.slot, entry]));
+  const imageFps = widgetNumber(node, "image_fps", 24);
+  const bypass = widgetBoolean(node, "bypass", false);
+  const timing = ({ inputIndex }) => {
+    const source = clipTiming(node, inputIndex, imageFps);
+    const still = !bypass && source.count <= 1 && !isVideoLink(node, inputIndex);
+    return { ...source, count: Math.max(1, still ? widgetNumber(node, "still_frames", 1) : source.count) };
   };
+  const entries = bypass ? [...connected.keys()].slice(0, 1).map((slot) => ({ slot, in: 0, out: -1 })) : readEdit(node);
+  const clips = entries.filter((clip) => connected.has(clip.slot)).map((clip) => {
+    const entry = connected.get(clip.slot);
+    const source = timing(entry);
+    const first = clampFrame(clip.in, source.count);
+    return { ...clip, inputIndex: entry.inputIndex, source, first, last: Math.max(first, clampFrame(clip.out, source.count)), start: 0, length: 0 };
+  });
+  const reference = clips.find((clip) => isVideoLink(node, clip.inputIndex)) ?? clips[0];
+  const fps = (bypass ? 0 : widgetNumber(node, "fps", 0)) || reference?.source.fps || imageFps;
+  for (const clip of clips) clip.length = conformIndices(clip.last - clip.first + 1, clip.source.fps, fps).length;
+  const transition = widgetString(node, "transition", "cut");
+  const overlaps = joinOverlaps(clips.map((clip) => clip.length), transition === "cut" ? 0 : widgetNumber(node, "transition_frames", 12));
+  let total = 0;
+  clips.forEach((clip, i) => {
+    clip.start = total - (transition === "crossfade" && i ? overlaps[i - 1] : 0);
+    total = clip.start + clip.length;
+  });
+  return { clips, fps, total, transition, overlaps };
 }
-function getJoinSlots(node) {
-  const slots = /* @__PURE__ */ new Set();
-  for (const input of node.inputs ?? []) {
-    const match = /^image_(\d+)$/.exec(String(input?.name ?? ""));
-    if (match) slots.add(Math.max(1, Math.round(Number(match[1]))));
-  }
-  return [...slots].sort((a, b) => a - b);
+function clipFrame(clip, frame, fps) {
+  return clip.first + Math.min(clip.last - clip.first, Math.floor((frame - clip.start) * clip.source.fps / fps + 1e-6));
 }
-function removeJoinInputAt(node, inputIndex) {
-  if (inputIndex < 0) return;
-  if (typeof node.removeInput === "function") {
-    node.removeInput(inputIndex);
-    return;
-  }
-  if (Array.isArray(node.inputs)) {
-    node.inputs.splice(inputIndex, 1);
-  }
+function clipAt(sequence, frame) {
+  for (let i = sequence.clips.length - 1; i >= 0; i--) if (frame >= sequence.clips[i].start) return i;
+  return -1;
 }
-function nextJoinInputName(node, reservedNames) {
-  let slotNumber = 1;
-  while (reservedNames.has(`image_${slotNumber}`) || (node.inputs ?? []).some((input) => String(input?.name ?? "") === `image_${slotNumber}`)) {
-    slotNumber += 1;
-  }
-  return `image_${slotNumber}`;
+function selectedClip(node, sequence) {
+  return Math.max(0, Math.min(sequence.clips.length - 1, node.__imageops_state?.selectedClip ?? 0));
 }
-function migrateLegacyJoinTrimSlots(node, renamedSlots) {
-  if (renamedSlots.size === 0) return;
-  const widget = findWidget(node, "trims_json");
-  if (!widget) return;
-  let parsed = {};
-  try {
-    parsed = JSON.parse(String(widget.value ?? ""));
-  } catch {
-    return;
-  }
-  const clips = Array.isArray(parsed?.clips) ? parsed.clips : null;
-  if (!clips) return;
-  let changed = false;
-  for (const entry of clips) {
-    if (!entry || typeof entry !== "object") continue;
-    const nextSlot = renamedSlots.get(String(entry.slot ?? ""));
-    if (!nextSlot) continue;
-    entry.slot = nextSlot;
-    changed = true;
-  }
-  if (changed) {
-    setWidgetStringValue(widget, JSON.stringify(parsed));
-  }
+function slotLabel(slot) {
+  return slot.replace("image_", "");
 }
-function normalizeLegacyJoinInputs(node) {
-  if (!isNode(node) || !Array.isArray(node.inputs) || node.inputs.length === 0) return;
-  const renamedSlots = /* @__PURE__ */ new Map();
-  const reservedNames = /* @__PURE__ */ new Set();
-  const legacyToModern = [
-    ["image_a", "image_1"],
-    ["image_b", "image_2"]
-  ];
-  for (const [legacyName, preferredName] of legacyToModern) {
-    const legacyIndex = (node.inputs ?? []).findIndex((input) => String(input?.name ?? "") === legacyName);
-    if (legacyIndex < 0) continue;
-    const legacyInput = node.inputs?.[legacyIndex];
-    if (!legacyInput) continue;
-    const modernIndex = (node.inputs ?? []).findIndex((input, index) => index !== legacyIndex && String(input?.name ?? "") === preferredName);
-    const legacyLinked = (legacyInput.link ?? null) != null;
-    if (modernIndex < 0) {
-      legacyInput.name = preferredName;
-      reservedNames.add(preferredName);
-      renamedSlots.set(legacyName, preferredName);
-      continue;
-    }
-    const modernInput = node.inputs?.[modernIndex];
-    const modernLinked = (modernInput?.link ?? null) != null;
-    if (!modernLinked) {
-      legacyInput.name = preferredName;
-      reservedNames.add(preferredName);
-      renamedSlots.set(legacyName, preferredName);
-      const duplicateIndex = (node.inputs ?? []).findIndex((input, index) => index !== legacyIndex && String(input?.name ?? "") === preferredName && (input?.link ?? null) == null);
-      removeJoinInputAt(node, duplicateIndex);
-      continue;
-    }
-    if (!legacyLinked) {
-      removeJoinInputAt(node, legacyIndex);
-      continue;
-    }
-    const nextName = nextJoinInputName(node, reservedNames);
-    legacyInput.name = nextName;
-    reservedNames.add(nextName);
-    renamedSlots.set(legacyName, nextName);
-  }
-  migrateLegacyJoinTrimSlots(node, renamedSlots);
+function syncAppendWidgets(node) {
+  const margins = ["contain", "center"].includes(widgetString(node, "fit", "contain"));
+  const soundtrack = (node.inputs ?? []).some((input) => input.name === "audio" && input.link != null);
+  const clips = readSequence(node).clips.length;
+  showWidgets(node, {
+    edit: false,
+    margins,
+    margin_color: margins && widgetString(node, "margins", "color") === "color",
+    transition_frames: widgetString(node, "transition", "cut") !== "cut",
+    audio_mode: soundtrack,
+    audio_gain: soundtrack,
+    clip: clips > 0,
+    clip_position: clips > 1,
+    clip_in: clips > 0,
+    clip_out: clips > 0,
+    clip_gain: clips > 0,
+    split_clip: clips > 0,
+    duplicate_clip: clips > 0,
+    delete_clip: clips > 1
+  });
 }
-function widgetNumber(node, name, fallback) {
-  const value = (node.widgets ?? []).find((widget) => widget?.name === name)?.value;
-  const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : fallback;
-}
-function widgetBoolean(node, name, fallback) {
-  const value = (node.widgets ?? []).find((widget) => widget?.name === name)?.value;
-  if (typeof value === "boolean") return value;
-  if (value == null) return fallback;
-  const normalized = String(value).trim().toLowerCase();
-  if (["true", "1", "yes", "on"].includes(normalized)) return true;
-  if (["false", "0", "no", "off"].includes(normalized)) return false;
-  return fallback;
-}
-function getFrameSelectorOutputCount(node) {
-  return getFrameSelectorEffectiveOutputCount(node);
-}
-function trimSelectionCount(frameCount, start, end) {
-  if (!Number.isFinite(frameCount) || frameCount <= 0) return 0;
-  const max = Math.max(0, Math.round(frameCount) - 1);
-  const actualStart = Math.max(0, Math.min(max, Math.round(start)));
-  const actualEnd = end < 0 ? max : Math.max(0, Math.min(max, Math.round(end)));
-  return actualEnd < actualStart ? 0 : actualEnd - actualStart + 1;
-}
-function trimsBySlot(node) {
-  return new Map(readJoinTrims(node).map((trim) => [trim.slot, trim]));
-}
-function getJoinConnectedInputFrameCountsInternal(node, seen) {
-  const counts = [];
-  const trimMap = trimsBySlot(node);
-  for (const slotNumber of getJoinSlots(node)) {
-    const inputIndex = (node.inputs ?? []).findIndex((input) => String(input?.name ?? "") === `image_${slotNumber}`);
-    if (inputIndex < 0 || (node.inputs?.[inputIndex]?.link ?? null) == null) continue;
-    const slot = `image_${slotNumber}`;
-    const trim = trimMap.get(slot) ?? { slot, start: 0, end: -1 };
-    const upstreamCount = getNodePreviewFrameCount(getUpstreamNode(node, inputIndex), seen);
-    counts.push({
-      inputIndex,
-      slotNumber,
-      frameCount: trimSelectionCount(upstreamCount, trim.start, trim.end)
-    });
-  }
-  return counts;
-}
-function getNodePreviewFrameCount(node, seen) {
-  if (!node) return 0;
-  if (seen.has(node.id)) return 0;
-  if (isFrameSelectorNode(node)) {
-    return getFrameSelectorOutputCount(node);
-  }
-  if (isNode(node)) {
-    seen.add(node.id);
-    const localJoinCount = getJoinConnectedInputFrameCountsInternal(node, seen).reduce((sum, entry) => sum + Math.max(1, entry.frameCount), 0);
-    seen.delete(node.id);
-    if (localJoinCount > 0) return localJoinCount;
-    const state = node.__imageops_state;
-    const knownJoinCount = Math.round(Number(state?.joinFrameCount ?? 0));
-    if (knownJoinCount > 0) return knownJoinCount;
-    return 0;
-  }
-  const timing = getNodeVideoTiming(node, { allowSingleImagePreview: true });
-  if (timing.frameCount > 0) return timing.frameCount;
-  const upstreamCount = getUpstreamFrameCount(node);
-  if (upstreamCount > 0) return upstreamCount;
-  return 0;
-}
-function getPreviewNodeFrameCount(node) {
-  return getNodePreviewFrameCount(node, /* @__PURE__ */ new Set());
-}
-function getJoinConnectedInputFrameCounts(node) {
-  if (!isNode(node)) return [];
-  return getJoinConnectedInputFrameCountsInternal(node, /* @__PURE__ */ new Set([node.id]));
-}
-function getJoinPreviewFrameCount(node) {
-  const counts = getJoinConnectedInputFrameCounts(node);
-  if (widgetBoolean(node, "bypass", false)) {
-    return Math.max(1, counts[0]?.frameCount ?? 1);
-  }
-  return counts.reduce((sum, entry) => sum + Math.max(1, entry.frameCount), 0);
-}
-function ensureJoinInputs(node, minClips = 2) {
-  if (!isNode(node) || !node.addInput) return;
-  normalizeLegacyJoinInputs(node);
-  const existingNames = new Set((node.inputs ?? []).map((input) => String(input?.name ?? "")));
-  const currentMax = getJoinSlots(node).reduce((max, slot) => Math.max(max, slot), 0);
-  const target = Math.max(minClips, currentMax || 0);
-  for (let index = currentMax + 1; index <= target; index++) {
-    const name = `image_${index}`;
-    if (!existingNames.has(name)) {
-      node.addInput?.(name, "IMAGE,VIDEO", { shape: 7 });
-      existingNames.add(name);
-    }
-  }
-}
-function removeJoinInput(node, slotNumber) {
-  if (!isNode(node) || !node.removeInput) return false;
-  const slots = getJoinSlots(node);
-  if (slots.length <= 2) return false;
-  const inputIndex = (node.inputs ?? []).findIndex((input) => String(input?.name ?? "") === `image_${slotNumber}`);
-  if (inputIndex < 0) return false;
-  node.removeInput(inputIndex);
-  const trims = readJoinTrims(node).filter((trim) => trim.slot !== `image_${slotNumber}`);
-  writeJoinTrims(node, trims);
-  return true;
-}
-function readJoinTrims(node) {
-  let parsed = {};
-  try {
-    parsed = JSON.parse(String(findWidget(node, "trims_json")?.value ?? ""));
-  } catch {
-    parsed = {};
-  }
-  const clips = Array.isArray(parsed?.clips) ? parsed.clips : [];
-  const bySlot = /* @__PURE__ */ new Map();
-  for (const entry of clips) {
-    const slot = String(entry?.slot ?? "");
-    if (!slot) continue;
-    bySlot.set(slot, {
-      slot,
-      start: Math.max(0, Math.round(Number(entry?.start ?? 0))),
-      end: Math.round(Number(entry?.end ?? -1))
-    });
-  }
-  for (const index of getJoinSlots(node)) {
-    const slot = `image_${index}`;
-    if (!bySlot.has(slot)) bySlot.set(slot, { slot, start: 0, end: -1 });
-  }
-  return [...bySlot.values()].sort((a, b) => Number(a.slot.split("_")[1] ?? 0) - Number(b.slot.split("_")[1] ?? 0));
-}
-function writeJoinTrims(node, trims) {
-  setWidgetStringValue(findWidget(node, "trims_json"), JSON.stringify({ version: 1, clips: trims }));
-}
-function hideJoinWidgets(node) {
-  hideWidgetForGood(node, findWidget(node, "trims_json"));
+function getInfoText(node) {
+  const { clips, fps, total } = readSequence(node);
+  if (!clips.length) return "Append: connect a clip";
+  const estimated = clips.every((clip) => clip.source.known) ? "" : " | lengths known after a run";
+  return `${clips.length} clip${clips.length > 1 ? "s" : ""} | ${total} frames | ${(total / fps).toFixed(2)} s at ${Number(fps.toFixed(3))} fps${estimated}`;
 }
 export {
   NODE_CLASS,
-  createJoinControlsUi,
-  ensureJoinInputs,
-  getJoinConnectedInputFrameCounts,
-  getJoinPreviewFrameCount,
-  getJoinSlots,
-  getPreviewNodeFrameCount,
-  hideJoinWidgets,
+  clipAt,
+  clipFrame,
+  connectedSlots,
+  followLinks,
+  getInfoText,
   isNode,
-  normalizeLegacyJoinInputs,
-  readJoinTrims,
-  removeJoinInput,
-  writeJoinTrims
+  readEdit,
+  readSequence,
+  selectedClip,
+  slotLabel,
+  syncAppendWidgets,
+  writeEdit
 };

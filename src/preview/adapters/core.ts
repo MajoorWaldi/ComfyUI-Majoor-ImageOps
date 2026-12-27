@@ -150,7 +150,7 @@ export function coreAdapters(): Adapter[] {
       name: "core:invert",
       match(node: ComfyNode): boolean { return inSet(node, INVERT_CLASSES); },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.invert(ctx, canvasSize, node); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<HTMLCanvasElement> { return ops.invert(ctx, canvasSize, node); }
     },
     {
       name: "core:sharpen",
@@ -162,7 +162,7 @@ export function coreAdapters(): Adapter[] {
       name: "core:blur",
       match(node: ComfyNode): boolean { return inSet(node, BLUR_CLASSES); },
       inputs: 1,
-      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<void> { ops.blur(ctx, canvasSize, node); }
+      async apply({ ctx, canvasSize, node }: AdapterApplyContext): Promise<HTMLCanvasElement> { return ops.blur(ctx, canvasSize, node); }
     },
     {
       name: "core:resize",
@@ -196,7 +196,7 @@ export function coreAdapters(): Adapter[] {
       inputIndexes: (node: ComfyNode): number[] => collectConnectedInputIndexes(node, [["image1", "images_1", "background_image"], ["image2", "images_2", "layer_image", "image_2"], ["layer_mask", "mask"]], [0, 1, 2]),
       async apply({ ctx, canvasSize, node, inputs }: AdapterApplyContext): Promise<HTMLCanvasElement | void> {
         if (inputs[2]) return ops.composite(ctx, canvasSize, node, inputs);
-        if (inputs[1]) ops.merge(ctx, canvasSize, node, inputs[1]);
+        if (inputs[1]) return ops.merge(ctx, canvasSize, node, inputs[1]);
       }
     },
     {
@@ -219,8 +219,7 @@ export function coreAdapters(): Adapter[] {
       inputs: 1,
       async apply({ ctx, canvasSize, node, outputSlot }: AdapterApplyContext): Promise<HTMLCanvasElement | void> {
         if (className(node) === "ImageExtractChannel") {
-          ops.channel(ctx, canvasSize, node);
-          return;
+          return ops.channel(ctx, canvasSize, node);
         }
         return ops.channelSplit(ctx, canvasSize, node, outputSlot ?? 0);
       }

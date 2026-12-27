@@ -1,3 +1,4 @@
+import { getUpstreamNodes } from "../core/graph.js";
 function widgetHasAnimatedValues(value) {
   if (!Array.isArray(value)) return false;
   if (value.length > 1) return true;
@@ -63,7 +64,20 @@ function getProceduralPlaybackFps(node) {
   const value = parseFloat(widget("fps")?.value);
   return Number.isFinite(value) ? Math.max(1, value) : 12;
 }
+function findUpstreamProceduralNode(node) {
+  const seen = /* @__PURE__ */ new Set();
+  const queue = getUpstreamNodes(node);
+  while (queue.length) {
+    const candidate = queue.shift();
+    if (seen.has(candidate.id)) continue;
+    seen.add(candidate.id);
+    if (hasProceduralAnimation(candidate)) return candidate;
+    queue.push(...getUpstreamNodes(candidate));
+  }
+  return null;
+}
 export {
+  findUpstreamProceduralNode,
   getProceduralFrameCount,
   getProceduralPlaybackFps,
   hasProceduralAnimation,

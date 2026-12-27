@@ -19,6 +19,9 @@ def _get_int_env(name: str, default: int) -> int:
 # "cpu" keeps all processing on the input tensor's device (ComfyUI images live on the CPU).
 COMPUTE_DEVICE = os.getenv("IMAGEOPS_COMPUTE_DEVICE", "auto").strip().lower()
 
+MAX_CHUNK_FRAMES = 32
+CPU_CHUNK_FRAMES = 4
+
 # Maximum single allocation in MB. Override with IMAGEOPS_MAX_ALLOC_MB env var.
 MAX_ALLOC_MB = _get_int_env("IMAGEOPS_MAX_ALLOC_MB", 8192)
 
@@ -108,25 +111,31 @@ def _model_management():
     return mm
 
 
-def to_compute_device(tensor: torch.Tensor, working_set: float) -> torch.Tensor:
-    """Move `tensor` to ComfyUI's torch device when `working_set` copies of it fit in free memory.
+def compute_plan(frame_count: int, frame_bytes: int, working_set: float) -> tuple[torch.device, int]:
+    """Device to process a clip on and how many frames fit there at once.
 
-    Falls back to the tensor's current device, so low-VRAM setups keep working.
+    `working_set` is the peak memory of the operation in multiples of one input
+    frame. A frame that does not fit on the accelerator is processed on the CPU.
     """
     mm = _model_management()
     if mm is None or COMPUTE_DEVICE == "cpu":
-        return tensor
+        return torch.device("cpu"), min(frame_count, CPU_CHUNK_FRAMES)
     device = mm.get_torch_device()
-    if tensor.device == device:
-        return tensor
-    if mm.get_free_memory(device) < tensor.numel() * tensor.element_size() * working_set:
-        return tensor
-    return tensor.to(device)
+    fitting = int(mm.get_free_memory(device) * 0.8 / max(1.0, frame_bytes * working_set))
+    if fitting < 1:
+        return torch.device("cpu"), 1
+    return device, min(frame_count, fitting, MAX_CHUNK_FRAMES)
 
 
-def to_intermediate_device(tensor: torch.Tensor) -> torch.Tensor:
-    """Return node outputs on ComfyUI's intermediate device, as downstream nodes expect."""
+def to_intermediate(tensor: torch.Tensor) -> torch.Tensor:
+    """Place a node output where ComfyUI keeps values between nodes."""
     mm = _model_management()
     if mm is None:
         return tensor
-    return tensor.to(mm.intermediate_device())
+    return tensor.to(device=mm.intermediate_device(), dtype=mm.intermediate_dtype())
+
+
+def check_interrupted() -> None:
+    mm = _model_management()
+    if mm is not None:
+        mm.throw_exception_if_processing_interrupted()

@@ -1,11 +1,11 @@
-import { getOpsConstants } from "../constants.js";
-import { boolAny, numAny, strAny } from "../graph.js";
-import { applyEffectToCanvas, canvasFieldCache, makeCanvas } from "../renderer.js";
-import { comp, merge } from "./blend.js";
-import { clamp01, luma01, renderKeyerCanvases } from "./color.js";
-import { crop, fitCanvas, renderCornerPinCanvases, renderCropStitchCanvases, renderDistortCanvas, renderPadOutCanvases, transform } from "./geometry.js";
+import { boolAny, inputConnected, numAny, strAny } from "../graph.js";
+import { makeCanvas } from "../renderer.js";
+import { gaussianRaster, luma, readRaster, writeRaster } from "../shared/raster.js";
+import { proxyScale } from "../source.js";
+import { merge, renderCompPreview, resolveCompPreviewInputs } from "./blend.js";
+import { clamp01, renderChannelCanvas, renderKeyerCanvases } from "./color.js";
+import { cameraShake, cornerPin, crop, distort, fitCanvas, renderPadOutCanvases, spherize, transform } from "./geometry.js";
 import { renderConstantCanvas, renderNoiseCanvas, renderRampCanvas } from "./procedural.js";
-import { applyChannel } from "./video.js";
 function channelApply(ctx, W, node, inputs) {
   const base = fitCanvas(inputs[0] ?? ctx.canvas, (inputs[0] ?? ctx.canvas).width || 1, (inputs[0] ?? ctx.canvas).height || 1);
   const mask = inputs[1] ? fitCanvas(inputs[1], base.width, base.height) : null;
@@ -23,96 +23,57 @@ function channelApply(ctx, W, node, inputs) {
   bctx.putImageData(image, 0, 0);
   return base;
 }
+function outputMatte(node, image, rawMask, frameIndex) {
+  const connected = resolvePreviewMaskCanvas(node, image, rawMask, frameIndex);
+  if (connected) return connected;
+  const alpha = alphaMaskCanvas(image);
+  return boolAny(node, ["invert_mask"], false, frameIndex) ? invertMaskCanvas(alpha) : alpha;
+}
 function imageOpsMask(ctx, W, node, cls, inputs = [], frameIndex = 0) {
   const source = inputs[0] ?? ctx.canvas;
-  const rawMask = inputs[1] ?? null;
-  const resolvedMask = resolvePreviewMaskCanvas(node, source, rawMask, frameIndex);
-  if (cls === "ImageOpsMaskConvert") {
-    return boolAny(node, ["reverse"], false, frameIndex) ? imageToMaskPreviewCanvas(source, node, frameIndex) : buildMaskAlphaCanvas(source, source.width || 1, source.height || 1);
+  const rawMask = inputConnected(node, "mask") && inputs.length > 1 ? inputs[inputs.length - 1] : null;
+  const matte = () => outputMatte(node, source, rawMask, frameIndex);
+  switch (cls) {
+    case "ImageOpsMaskConvert":
+      return boolAny(node, ["reverse"], false, frameIndex) ? imageToMaskPreviewCanvas(source, node, frameIndex) : buildMaskAlphaCanvas(source, source.width, source.height);
+    case "ImageOpsNoise":
+      return renderNoiseCanvas(node, true, frameIndex, W);
+    case "ImageOpsConstant":
+      return renderConstantCanvas(node, true, W);
+    case "ImageOpsRamp":
+      return renderRampCanvas(node, true, W);
+    case "ImageOpsPadOut":
+      return renderPadOutCanvases(node, source, frameIndex, true, W).mask;
   }
-  if (cls === "ImageOpsNoise") {
-    return renderNoiseCanvas(node, true, frameIndex, W);
+  if (boolAny(node, ["bypass"], false, frameIndex)) {
+    return ["ImageOpsKeyer", "ImageOpsChannel", "ImageOpsCropStitch"].includes(cls) ? alphaMaskCanvas(source) : matte();
   }
-  if (cls === "ImageOpsConstant") {
-    return renderConstantCanvas(node, true);
-  }
-  if (cls === "ImageOpsRamp") {
-    return renderRampCanvas(node, true);
-  }
-  if (cls === "ImageOpsDistort") {
-    return renderDistortCanvas(node, inputs, frameIndex).mask;
-  }
-  if (cls === "ImageOpsBlur") {
-    return resolvedMask ?? alphaMaskCanvas(source);
-  }
-  if (cls === "ImageOpsTransform") {
-    return transform(ctx, W, node, [resolvedMask ?? alphaMaskCanvas(source)], frameIndex);
-  }
-  if (cls === "ImageOpsCrop") {
-    return crop(ctx, W, node, [resolvedMask ?? alphaMaskCanvas(source)], frameIndex);
-  }
-  if (cls === "ImageOpsCropStitch") {
-    return renderCropStitchCanvases(node, inputs, frameIndex).mask;
-  }
-  if (cls === "ImageOpsPadOut") {
-    return renderPadOutCanvases(node, source, frameIndex).mask;
-  }
-  if (cls === "ImageOpsCornerPin") {
-    return renderCornerPinCanvases(node, source, frameIndex).mask;
-  }
-  if (cls === "ImageOpsChannel") {
-    const extracted = applyEffectToCanvas(source, (effectCtx, width, height) => {
-      applyChannel(effectCtx, width, height, strAny(node, ["channel"], "Red", frameIndex));
-    });
-    return buildMaskAlphaCanvas(extracted, extracted.width || 1, extracted.height || 1);
-  }
-  if (cls === "ImageOpsClamp") {
-    if (!resolvedMask) return alphaMaskCanvas(source);
-    const lo = numAny(node, ["min_v", "min"], 0, frameIndex);
-    const hi = numAny(node, ["max_v", "max"], 1, frameIndex);
-    const mn = Math.round(clamp01(Math.min(lo, hi)) * 255);
-    const mx = Math.round(clamp01(Math.max(lo, hi)) * 255);
-    const clampMaskOut = makeCanvas(resolvedMask.width || 1, resolvedMask.height || 1);
-    const clampMaskCtx = clampMaskOut.getContext("2d", { willReadFrequently: true });
-    clampMaskCtx.drawImage(resolvedMask, 0, 0);
-    const clampImg = clampMaskCtx.getImageData(0, 0, clampMaskOut.width, clampMaskOut.height);
-    const clampData = clampImg.data;
-    for (let ci = 0; ci < clampData.length; ci += 4) {
-      clampData[ci] = 255;
-      clampData[ci + 1] = 255;
-      clampData[ci + 2] = 255;
-      clampData[ci + 3] = Math.max(mn, Math.min(mx, clampData[ci + 3]));
+  switch (cls) {
+    case "ImageOpsTransform":
+      return transform(ctx, W, node, [matte()], frameIndex, true);
+    case "ImageOpsCameraShake":
+      return cameraShake(ctx, W, node, [matte()], frameIndex, true);
+    case "ImageOpsCornerPin":
+      return cornerPin(ctx, W, node, [matte()], frameIndex, true);
+    case "ImageOpsSpherize":
+      return spherize(ctx, W, node, [matte()], frameIndex);
+    case "ImageOpsDistort":
+      return distort(ctx, W, node, inputs, frameIndex, true);
+    case "ImageOpsCrop":
+      return crop(ctx, W, node, [matte()], frameIndex);
+    case "ImageOpsChannel":
+      return renderChannelCanvas(node, source, rawMask, frameIndex, true);
+    case "ImageOpsKeyer":
+      return renderKeyerCanvases(node, source, rawMask, frameIndex).mask;
+    case "ImageOpsMerge":
+      return rawMask ? matte() : outputMatte(node, merge(ctx, W, node, inputs, frameIndex), null, frameIndex);
+    case "ImageOpsComp": {
+      const { coverage } = renderCompPreview(node, resolveCompPreviewInputs(node, inputs));
+      const mask = alphaMaskCanvas(coverage);
+      return boolAny(node, ["invert_mask"], false, frameIndex) ? invertMaskCanvas(mask) : mask;
     }
-    clampMaskCtx.putImageData(clampImg, 0, 0);
-    return markPreparedMaskCanvas(clampMaskOut);
   }
-  if (cls === "ImageOpsKeyer") {
-    return renderKeyerCanvases(node, source, rawMask, frameIndex).mask;
-  }
-  if (cls === "ImageOpsInvert") {
-    const mask = resolvedMask ?? alphaMaskCanvas(source);
-    return mask;
-  }
-  if (cls === "ImageOpsSpherize") {
-    return renderSpherizeMaskCanvas(node, source, rawMask, frameIndex);
-  }
-  if (cls === "ImageOpsMerge") {
-    const mergeMaskInput = inputs[2] ?? null;
-    if (mergeMaskInput) {
-      const mergeResolvedMask = resolvePreviewMaskCanvas(node, source, mergeMaskInput, frameIndex);
-      if (mergeResolvedMask) return mergeResolvedMask;
-    }
-    const merged = merge(ctx, W, node, inputs, void 0, frameIndex);
-    return alphaMaskCanvas(merged);
-  }
-  if (cls === "ImageOpsComp") {
-    const mask = alphaMaskCanvas(comp(ctx, W, node, inputs));
-    return boolAny(node, ["invert_mask"], false, frameIndex) ? invertMaskCanvas(mask) : mask;
-  }
-  if (cls === "ImageOpsColorAjust") {
-    return resolvedMask ?? alphaMaskCanvas(source);
-  }
-  return resolvedMask ?? alphaMaskCanvas(source);
+  return matte();
 }
 const maskOps = { imageOpsMask, channelApply };
 function prepareMaskCanvasInPlace(canvas) {
@@ -122,11 +83,10 @@ function prepareMaskCanvasInPlace(canvas) {
   const height = canvas.height || 1;
   const image = ctx.getImageData(0, 0, width, height);
   const data = image.data;
-  const weights = getOpsConstants().luma_weights;
   for (let index = 0; index < data.length; index += 4) {
     const alpha = data[index + 3] / 255;
-    const luma = luma01(data[index] / 255, data[index + 1] / 255, data[index + 2] / 255, weights);
-    const matte = Math.round(clamp01(luma * alpha) * 255);
+    const level = luma(data[index] / 255, data[index + 1] / 255, data[index + 2] / 255);
+    const matte = Math.round(clamp01(level * alpha) * 255);
     const rgb = matte > 0 ? 255 : 0;
     data[index] = rgb;
     data[index + 1] = rgb;
@@ -135,7 +95,6 @@ function prepareMaskCanvasInPlace(canvas) {
   }
   ctx.putImageData(image, 0, 0);
   preparedMaskCache.delete(canvas);
-  canvasFieldCache.delete(canvas);
   return canvas;
 }
 function markPreparedMaskCanvas(canvas) {
@@ -159,8 +118,8 @@ function computeMaskBounds(maskCanvas) {
     for (let x = 0; x < maskCanvas.width; x++) {
       const offset = (y * maskCanvas.width + x) * 4;
       const alpha = data[offset + 3] / 255;
-      const luma = luma01(data[offset] / 255, data[offset + 1] / 255, data[offset + 2] / 255, getOpsConstants().luma_weights);
-      if (alpha * luma <= 1e-3) continue;
+      const level = luma(data[offset] / 255, data[offset + 1] / 255, data[offset + 2] / 255);
+      if (alpha * level <= 1e-3) continue;
       if (x < minX) minX = x;
       if (y < minY) minY = y;
       if (x > maxX) maxX = x;
@@ -187,8 +146,8 @@ function buildMaskAlphaCanvas(maskCanvas, width, height) {
   const data = image.data;
   for (let index = 0; index < data.length; index += 4) {
     const alpha = data[index + 3] / 255;
-    const luma = luma01(data[index] / 255, data[index + 1] / 255, data[index + 2] / 255, getOpsConstants().luma_weights);
-    const matte = Math.round(clamp01(luma * alpha) * 255);
+    const level = luma(data[index] / 255, data[index + 1] / 255, data[index + 2] / 255);
+    const matte = Math.round(clamp01(level * alpha) * 255);
     data[index] = 255;
     data[index + 1] = 255;
     data[index + 2] = 255;
@@ -200,23 +159,6 @@ function buildMaskAlphaCanvas(maskCanvas, width, height) {
   cache.set(cacheKey, prepared);
   preparedMaskCache.set(maskCanvas, cache);
   return prepared;
-}
-function maskCanvasToPreviewCanvas(maskCanvas, includeAlpha = false) {
-  const prepared = buildMaskAlphaCanvas(maskCanvas, maskCanvas.width || 1, maskCanvas.height || 1);
-  const output = makeCanvas(prepared.width || 1, prepared.height || 1);
-  const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.drawImage(prepared, 0, 0, output.width, output.height);
-  const image = octx.getImageData(0, 0, output.width, output.height);
-  const data = image.data;
-  for (let index = 0; index < data.length; index += 4) {
-    const matte = data[index + 3];
-    data[index] = matte;
-    data[index + 1] = matte;
-    data[index + 2] = matte;
-    data[index + 3] = includeAlpha ? matte : 255;
-  }
-  octx.putImageData(image, 0, 0);
-  return output;
 }
 function alphaMaskCanvas(source) {
   const output = makeCanvas(source.width || 1, source.height || 1);
@@ -236,16 +178,7 @@ function alphaMaskCanvas(source) {
   octx.putImageData(image, 0, 0);
   return markPreparedMaskCanvas(output);
 }
-function canvasHasVisibleTransparency(source) {
-  const ctx = source.getContext("2d", { willReadFrequently: true });
-  if (!ctx) return false;
-  const data = ctx.getImageData(0, 0, source.width || 1, source.height || 1).data;
-  for (let index = 3; index < data.length; index += 4) {
-    if (data[index] < 255) return true;
-  }
-  return false;
-}
-function maskConvertSourceValue(data, index, sourceMode, useAlpha, lumaWeights) {
+function maskConvertSourceValue(data, index, sourceMode, useAlpha) {
   const normalized = String(sourceMode || "auto").toLowerCase().replace(/[-\s]+/g, "_");
   const r = data[index] / 255;
   const g = data[index + 1] / 255;
@@ -262,7 +195,7 @@ function maskConvertSourceValue(data, index, sourceMode, useAlpha, lumaWeights) 
     const lo = Math.min(r, g, b);
     return hi > 1e-6 ? (hi - lo) / hi : 0;
   }
-  return luma01(r, g, b, lumaWeights);
+  return luma(r, g, b);
 }
 function applyMaskConvertLevels(value, blackPoint, whitePoint) {
   const black = clamp01(blackPoint);
@@ -270,82 +203,43 @@ function applyMaskConvertLevels(value, blackPoint, whitePoint) {
   return clamp01((value - black) / (white - black));
 }
 function imageToMaskPreviewCanvas(source, node, frameIndex = 0) {
-  const output = makeCanvas(source.width || 1, source.height || 1);
-  const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.drawImage(source, 0, 0, output.width, output.height);
-  const image = octx.getImageData(0, 0, output.width, output.height);
-  const data = image.data;
-  let minAlpha = 255;
-  let maxAlpha = 255;
-  for (let index = 0; index < data.length; index += 4) {
-    const alpha = data[index + 3];
-    if (alpha < minAlpha) minAlpha = alpha;
-    if (alpha > maxAlpha) maxAlpha = alpha;
+  const pixels = source.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, source.width || 1, source.height || 1).data;
+  let transparent = false;
+  for (let index = 3; index < pixels.length && !transparent; index += 4) transparent = pixels[index] < 255;
+  const name = strAny(node, ["mask_source", "source", "channel"], "auto", frameIndex);
+  let matte = readRaster(source);
+  for (let index = 0; index < pixels.length; index += 4) matte.data[index + 3] = maskConvertSourceValue(pixels, index, name, transparent);
+  const radius = numAny(node, ["antialias_radius", "mask_antialias", "antialias"], 0, frameIndex);
+  if (radius > 0) matte = gaussianRaster(matte, Math.max(0.2, radius / 2) * proxyScale(source));
+  const black = numAny(node, ["black_point", "black"], 0, frameIndex);
+  const white = numAny(node, ["white_point", "white"], 1, frameIndex);
+  for (let index = 0; index < pixels.length; index += 4) {
+    const value = applyMaskConvertLevels(matte.data[index + 3], black, white);
+    matte.data.fill(value, index, index + 4);
   }
-  const useAlpha = maxAlpha - minAlpha > 0 || minAlpha < 255;
-  const lw = getOpsConstants().luma_weights;
-  const sourceMode = strAny(node ?? {}, ["mask_source", "source", "channel"], "auto", frameIndex);
-  for (let index = 0; index < data.length; index += 4) {
-    const matte = Math.round(clamp01(maskConvertSourceValue(data, index, sourceMode, useAlpha, lw)) * 255);
-    data[index] = matte;
-    data[index + 1] = matte;
-    data[index + 2] = matte;
-    data[index + 3] = 255;
-  }
-  octx.putImageData(image, 0, 0);
-  const antialiasRadius = Math.max(0, numAny(node ?? {}, ["antialias_radius", "mask_antialias", "antialias"], 0, frameIndex));
-  const levelsSource = antialiasRadius > 0 ? makeCanvas(output.width, output.height) : output;
-  if (antialiasRadius > 0) {
-    const blurCtx = levelsSource.getContext("2d", { willReadFrequently: true });
-    blurCtx.filter = `blur(${antialiasRadius}px)`;
-    blurCtx.drawImage(output, 0, 0);
-    blurCtx.filter = "none";
-  }
-  const blackPoint = numAny(node ?? {}, ["black_point", "black"], 0, frameIndex);
-  const whitePoint = numAny(node ?? {}, ["white_point", "white"], 1, frameIndex);
-  const levelsCtx = levelsSource.getContext("2d", { willReadFrequently: true });
-  const levelsImage = levelsCtx.getImageData(0, 0, levelsSource.width, levelsSource.height);
-  const levelsData = levelsImage.data;
-  for (let index = 0; index < levelsData.length; index += 4) {
-    const matte = Math.round(applyMaskConvertLevels(levelsData[index] / 255, blackPoint, whitePoint) * 255);
-    const rgb = matte > 0 ? 255 : 0;
-    levelsData[index] = rgb;
-    levelsData[index + 1] = rgb;
-    levelsData[index + 2] = rgb;
-    levelsData[index + 3] = matte;
-  }
-  levelsCtx.putImageData(levelsImage, 0, 0);
-  return markPreparedMaskCanvas(levelsSource);
+  return markPreparedMaskCanvas(writeRaster(matte));
 }
 function resolvePreviewMaskCanvas(node, source, rawMask, frameIndex = 0) {
   if (!rawMask) return null;
   const matte = buildMaskAlphaCanvas(rawMask, source.width || 1, source.height || 1);
   return boolAny(node, ["invert_mask"], false, frameIndex) ? invertMaskCanvas(matte) : matte;
 }
-function compositeProcessedWithMask(baseCanvas, processedCanvas, maskCanvas) {
-  if (!maskCanvas) return processedCanvas;
-  const output = makeCanvas(processedCanvas.width || 1, processedCanvas.height || 1);
+function mixWithMask(base, processed, mask) {
+  const matte = buildMaskAlphaCanvas(mask, base.width, base.height);
+  const output = makeCanvas(base.width, base.height);
   const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.imageSmoothingEnabled = true;
-  octx.imageSmoothingQuality = "high";
-  octx.clearRect(0, 0, output.width, output.height);
-  octx.drawImage(baseCanvas, 0, 0, output.width, output.height);
-  octx.drawImage(
-    premultLayerWithMask(processedCanvas, maskCanvas),
-    0,
-    0,
-    output.width,
-    output.height
-  );
+  octx.drawImage(base, 0, 0);
+  octx.globalCompositeOperation = "destination-out";
+  octx.drawImage(matte, 0, 0);
+  octx.globalCompositeOperation = "lighter";
+  octx.drawImage(premultLayerWithMask(processed, matte), 0, 0);
+  octx.globalCompositeOperation = "source-over";
   return output;
 }
-function renderMaskedEffectPreview(node, source, rawMask, processImage, options = {}) {
-  const mask = resolvePreviewMaskCanvas(node, source, rawMask, options.frameIndex ?? 0);
-  if (!mask) return processImage(source);
-  const processed = processImage(options.premultBeforeProcess ? premultLayerWithMask(source, mask) : source);
-  if (options.compositeWithBase === false) return processed;
-  const processedMask = options.processMask ? options.processMask(mask) : fitCanvas(mask, processed.width || 1, processed.height || 1);
-  return compositeProcessedWithMask(options.baseCanvas ?? source, processed, processedMask);
+function renderMaskedEffectPreview(node, source, rawMask, process, frameIndex = 0) {
+  const processed = process(source);
+  const mask = resolvePreviewMaskCanvas(node, source, rawMask, frameIndex);
+  return mask ? mixWithMask(source, processed, mask) : processed;
 }
 function premultLayerWithMask(imageCanvas, maskCanvas) {
   if (!maskCanvas) return imageCanvas;
@@ -377,110 +271,24 @@ function invertMaskCanvas(maskCanvas) {
   octx.putImageData(image, 0, 0);
   return markPreparedMaskCanvas(output);
 }
-function invertMaskAlphaCanvas(maskCanvas) {
-  return invertMaskCanvas(maskCanvas);
-}
-function normalizePreparedMaskCanvas(maskCanvas) {
-  const prepared = isPreparedMaskCanvas(maskCanvas) ? maskCanvas : buildMaskAlphaCanvas(maskCanvas, maskCanvas.width || 1, maskCanvas.height || 1);
-  const output = makeCanvas(prepared.width || 1, prepared.height || 1);
-  const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.drawImage(prepared, 0, 0, output.width, output.height);
-  const image = octx.getImageData(0, 0, output.width, output.height);
-  const data = image.data;
-  for (let i = 0; i < data.length; i += 4) {
-    if (data[i + 3] <= 0) {
-      data[i] = 0;
-      data[i + 1] = 0;
-      data[i + 2] = 0;
-      continue;
-    }
-    data[i] = 255;
-    data[i + 1] = 255;
-    data[i + 2] = 255;
-  }
-  octx.putImageData(image, 0, 0);
-  return markPreparedMaskCanvas(output);
-}
-function blurMaskAlphaCanvas(maskCanvas, radius) {
-  const prepared = buildMaskAlphaCanvas(maskCanvas, maskCanvas.width || 1, maskCanvas.height || 1);
-  const safeRadius = Math.max(0, radius);
-  if (safeRadius <= 0) return prepared;
-  const output = makeCanvas(prepared.width || 1, prepared.height || 1);
-  const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.filter = `blur(${safeRadius}px)`;
-  octx.drawImage(prepared, 0, 0, output.width, output.height);
-  octx.filter = "none";
-  return normalizePreparedMaskCanvas(output);
-}
-function emptyMaskCanvas(width, height) {
-  return markPreparedMaskCanvas(makeCanvas(width, height));
-}
-function blurMaskCanvas(source, radius) {
-  const normalizedRadius = Math.max(0, radius);
-  if (normalizedRadius <= 1e-3) return source;
-  const output = makeCanvas(source.width || 1, source.height || 1);
-  const octx = output.getContext("2d", { willReadFrequently: true });
-  octx.clearRect(0, 0, output.width, output.height);
-  octx.filter = `blur(${normalizedRadius}px)`;
-  octx.drawImage(source, 0, 0, output.width, output.height);
-  octx.filter = "none";
-  return output;
-}
-function renderSpherizeMaskCanvas(node, source, rawMask, frameIndex = 0) {
-  let width = source.width || 1;
-  let height = source.height || 1;
-  if (strAny(node, ["size_mode"], "from_input", frameIndex).toLowerCase().trim() === "custom") {
-    width = Math.max(64, Math.round(numAny(node, ["width"], width, frameIndex)));
-    height = Math.max(64, Math.round(numAny(node, ["height"], height, frameIndex)));
-  }
-  const output = makeCanvas(width, height);
-  const octx = output.getContext("2d", { willReadFrequently: true });
-  const image = octx.createImageData(width, height);
-  const data = image.data;
-  const fittedMask = rawMask ? buildMaskAlphaCanvas(rawMask, width, height) : null;
-  const maskData = fittedMask?.getContext("2d", { willReadFrequently: true }).getImageData(0, 0, width, height).data ?? null;
-  for (let y = 0; y < height; y++) {
-    const gy = height > 1 ? y / (height - 1) * 2 - 1 : 0;
-    for (let x = 0; x < width; x++) {
-      const gx = width > 1 ? x / (width - 1) * 2 - 1 : 0;
-      const offset = (y * width + x) * 4;
-      const circleMask = gx * gx + gy * gy <= 1 ? 255 : 0;
-      const matte = maskData ? Math.round(circleMask / 255 * (maskData[offset + 3] / 255) * 255) : circleMask;
-      data[offset] = 255;
-      data[offset + 1] = 255;
-      data[offset + 2] = 255;
-      data[offset + 3] = matte;
-    }
-  }
-  octx.putImageData(image, 0, 0);
-  return markPreparedMaskCanvas(output);
-}
 const preparedMaskCache = /* @__PURE__ */ new WeakMap();
 export {
   alphaMaskCanvas,
   applyMaskConvertLevels,
-  blurMaskAlphaCanvas,
-  blurMaskCanvas,
   buildMaskAlphaCanvas,
-  canvasHasVisibleTransparency,
   channelApply,
-  compositeProcessedWithMask,
   computeMaskBounds,
-  emptyMaskCanvas,
   imageOpsMask,
   imageToMaskPreviewCanvas,
-  invertMaskAlphaCanvas,
   invertMaskCanvas,
   isPreparedMaskCanvas,
   markPreparedMaskCanvas,
-  maskCanvasToPreviewCanvas,
   maskConvertSourceValue,
   maskOps,
-  normalizePreparedMaskCanvas,
+  mixWithMask,
   premultLayerWithMask,
   prepareMaskCanvasInPlace,
   preparedMaskCache,
   renderMaskedEffectPreview,
-  renderSpherizeMaskCanvas,
   resolvePreviewMaskCanvas
 };

@@ -12,9 +12,6 @@ import type {
   PadOutPreviewGeometry,
 } from "../../src/types.js";
 
-import * as blur from "../../src/preview/nodes/blur.js";
-import * as channel from "../../src/preview/nodes/channel.js";
-import * as clamp from "../../src/preview/nodes/clamp.js";
 import * as colorCorrect from "../../src/preview/nodes/color-correct.js";
 import * as comp from "../../src/preview/nodes/comp.js";
 import * as cornerPin from "../../src/preview/nodes/corner-pin.js";
@@ -22,11 +19,6 @@ import * as crop from "../../src/preview/nodes/crop.js";
 import * as distort from "../../src/preview/nodes/distort.js";
 import * as drawRenderer from "../../src/preview/nodes/draw-renderer.js";
 import * as draw from "../../src/preview/nodes/draw.js";
-import * as invert from "../../src/preview/nodes/invert.js";
-import * as maskConvert from "../../src/preview/nodes/mask-convert.js";
-import * as merge from "../../src/preview/nodes/merge.js";
-import * as noise from "../../src/preview/nodes/noise.js";
-import * as cropStitch from "../../src/preview/nodes/crop-stitch.js";
 import * as padOut from "../../src/preview/nodes/pad-out.js";
 import * as preview from "../../src/preview/nodes/preview.js";
 import * as transform from "../../src/preview/nodes/transform.js";
@@ -36,33 +28,23 @@ type BasicNodeModule = {
   isNode(node: ComfyNode): boolean;
 };
 
-const blurModule: BasicNodeModule = blur;
-const channelModule: BasicNodeModule = channel;
-const clampModule: BasicNodeModule = clamp;
 const colorCorrectModule: BasicNodeModule = colorCorrect;
 const compModule: BasicNodeModule = comp;
 const cornerPinModule: BasicNodeModule = cornerPin;
 const cropModule: BasicNodeModule = crop;
 const distortModule: BasicNodeModule = distort;
 const drawModule: BasicNodeModule = draw;
-const invertModule: BasicNodeModule = invert;
-const maskConvertModule: BasicNodeModule = maskConvert;
-const mergeModule: BasicNodeModule = merge;
-const noiseModule: BasicNodeModule = noise;
-const cropStitchModule: BasicNodeModule = cropStitch;
 const padOutModule: BasicNodeModule = padOut;
 const previewModule: BasicNodeModule = preview;
 const transformModule: BasicNodeModule = transform;
 
 const compHelpers = {
-  hideCompWidgets: comp.hideCompWidgets,
   ensureCompInputs: comp.ensureCompInputs,
   readCompLayers: comp.readCompLayers,
   writeCompLayers: comp.writeCompLayers,
   getCompInfoText: comp.getCompInfoText,
   getCompCursor: comp.getCompCursor,
   cloneCompCorners: comp.cloneCompCorners,
-  clearCompLayerCorners: comp.clearCompLayerCorners,
   compDragHandleToCorner: comp.compDragHandleToCorner,
   ensureCompState: comp.ensureCompState,
   updateCompControls: comp.updateCompControls,
@@ -72,14 +54,12 @@ const compHelpers = {
   writeCompLayerCorners: comp.writeCompLayerCorners,
   getCompCanvasMetrics: comp.getCompCanvasMetrics,
 } satisfies {
-  hideCompWidgets(node: ComfyNode): void;
   ensureCompInputs(node: ComfyNode, minLayers?: number): void;
   readCompLayers(node: ComfyNode): unknown[];
   writeCompLayers(node: ComfyNode, layers: unknown[]): void;
   getCompInfoText(node: ComfyNode, connectedLayers: number, totalLayers: number, width: number, height: number): string;
   getCompCursor(mode: CompDragMode | "move" | null): string;
   cloneCompCorners(corners: Record<CornerPinHandle, { x: number; y: number }> | null): Record<CornerPinHandle, { x: number; y: number }> | null;
-  clearCompLayerCorners(layer: unknown): void;
   compDragHandleToCorner(mode: CompDragMode): CornerPinHandle | null;
   ensureCompState(node: ComfyNode): unknown[];
   updateCompControls(node: ComfyNode): void;
@@ -111,11 +91,9 @@ const cornerPinHelpers = {
 };
 
 const cropHelpers = {
-  hideCropGeometryWidgets: crop.hideCropGeometryWidgets,
   resolveCropAspectRatioValue: crop.resolveCropAspectRatioValue,
   getCropControlState: crop.getCropControlState,
   setCropControlState: crop.setCropControlState,
-  resetCropControlState: crop.resetCropControlState,
   isFreeCropResizeEnabled: crop.isFreeCropResizeEnabled,
   getCropCanvasMetrics: crop.getCropCanvasMetrics,
   getCropInfoText: crop.getCropInfoText,
@@ -127,11 +105,9 @@ const cropHelpers = {
   cropRectFromAnchor: crop.cropRectFromAnchor,
   freeCropRectFromAnchor: crop.freeCropRectFromAnchor,
 } satisfies {
-  hideCropGeometryWidgets(node: ComfyNode): void;
   resolveCropAspectRatioValue(node: ComfyNode, fallbackWidth?: number, fallbackHeight?: number): number;
   getCropControlState(node: ComfyNode, fallbackWidth?: number, fallbackHeight?: number): unknown;
   setCropControlState(node: ComfyNode, centerX: number, centerY: number, scale: number): void;
-  resetCropControlState(node: ComfyNode): void;
   isFreeCropResizeEnabled(node: ComfyNode): boolean;
   getCropCanvasMetrics(left: number, top: number, width: number, height: number): unknown;
   getCropInfoText(node: ComfyNode): string;
@@ -145,17 +121,13 @@ const cropHelpers = {
 };
 
 const drawHelpers = {
-  hideDrawWidgets: draw.hideDrawWidgets,
   canvasToDrawSourcePoint: draw.canvasToDrawSourcePoint,
   getDrawInfoText: draw.getDrawInfoText,
-  updateDrawToolButtons: draw.updateDrawToolButtons,
   updateDrawOverlayWidget: draw.updateDrawOverlayWidget,
   syncDrawWidgets: draw.syncDrawWidgets,
 } satisfies {
-  hideDrawWidgets(node: ComfyNode): void;
   canvasToDrawSourcePoint(geometry: DrawPreviewGeometry | null, x: number, y: number): { x: number; y: number; inside: boolean };
   getDrawInfoText(node: ComfyNode, width: number, height: number): string;
-  updateDrawToolButtons(node: ComfyNode): void;
   updateDrawOverlayWidget(node: ComfyNode): void;
   syncDrawWidgets(node: ComfyNode, changedName?: string): void;
 };
@@ -173,7 +145,6 @@ const drawRendererHelpers = {
   ensureDrawCanvasSize: drawRenderer.ensureDrawCanvasSize,
   deriveMaskCanvasFromCanvas: drawRenderer.deriveMaskCanvasFromCanvas,
   renderDrawNode: drawRenderer.renderDrawNode,
-  setDrawTool: drawRenderer.setDrawTool,
   ensureDrawInteractionReady: drawRenderer.ensureDrawInteractionReady,
   renderDrawMaskCanvas: drawRenderer.renderDrawMaskCanvas,
   renderMaskCanvasFromNode: drawRenderer.renderMaskCanvasFromNode,
@@ -191,7 +162,6 @@ const drawRendererHelpers = {
   ensureDrawCanvasSize(node: ComfyNode, width: number, height: number, persist?: boolean): void;
   deriveMaskCanvasFromCanvas(source: HTMLCanvasElement): HTMLCanvasElement;
   renderDrawNode(node: ComfyNode, tick: number, session: DrawRenderSession): Promise<void>;
-  setDrawTool(node: ComfyNode, tool: "brush" | "eraser", session: DrawRenderSession): void;
   ensureDrawInteractionReady(node: ComfyNode, session: DrawRenderSession): Promise<boolean>;
   renderDrawMaskCanvas(node: ComfyNode, tick: number, session: DrawRenderSession): Promise<HTMLCanvasElement>;
   renderMaskCanvasFromNode(upstream: ComfyNode, tick: number, session: DrawRenderSession, outputSlot?: number | null): Promise<HTMLCanvasElement | null>;
@@ -209,10 +179,8 @@ const padOutHelpers = {
 };
 
 const previewHelpers = {
-  hidePreviewWidgets: preview.hidePreviewWidgets,
   syncPreviewWidgets: preview.syncPreviewWidgets,
 } satisfies {
-  hidePreviewWidgets(node: ComfyNode): void;
   syncPreviewWidgets(node: ComfyNode): void;
 };
 
@@ -223,20 +191,12 @@ const colorCorrectHelpers = {
 };
 
 void [
-  blurModule,
-  channelModule,
-  clampModule,
   colorCorrectModule,
   compModule,
   cornerPinModule,
   cropModule,
   distortModule,
   drawModule,
-  invertModule,
-  maskConvertModule,
-  mergeModule,
-  noiseModule,
-  cropStitchModule,
   padOutModule,
   previewModule,
   transformModule,

@@ -19,8 +19,6 @@ FORBIDDEN_PREFIXES = (
 
 ALLOWED_NODES_PREFIXES = (
     "nodes.core",
-    "nodes._helpers",
-    "nodes._ops_constants",
 )
 
 

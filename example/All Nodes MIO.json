@@ -62,7 +62,7 @@
       ],
       "properties": {
         "cnr_id": "comfy-core",
-        "ver": "0.38.0",
+        "ver": "0.50.0",
         "Node name for S&R": "LoadImage"
       },
       "widgets_values": [
@@ -79,7 +79,7 @@
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 1,
@@ -117,7 +117,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsConstant"
       },
       "widgets_values": [
@@ -143,7 +143,7 @@
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 2,
@@ -182,7 +182,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsRamp"
       },
       "widgets_values": [
@@ -210,7 +210,7 @@
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 3,
@@ -234,7 +234,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsNoise"
       },
       "widgets_values": [
@@ -243,6 +243,7 @@
         1,
         12.0,
         0,
+        "fixed",
         "perlin",
         "fbm",
         160.0,
@@ -253,8 +254,8 @@
         false,
         1.0,
         false,
-        "#FFFFFF",
-        "#FFFFFF"
+        "#000000",
+        "#ffffff"
       ]
     },
     {
@@ -262,11 +263,11 @@
       "type": "ImageOpsChannel",
       "pos": [
         60,
-        1300
+        1660
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 4,
@@ -305,7 +306,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsChannel"
       },
       "widgets_values": [
@@ -323,11 +324,11 @@
       "type": "ImageOpsMaskConvert",
       "pos": [
         580,
-        1300
+        1660
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 5,
@@ -366,7 +367,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsMaskConvert"
       },
       "widgets_values": [
@@ -382,11 +383,11 @@
       "type": "ImageOpsKeyer",
       "pos": [
         1100,
-        1300
+        1660
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 6,
@@ -425,7 +426,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsKeyer"
       },
       "widgets_values": [
@@ -439,7 +440,12 @@
         0.0,
         0.0,
         false,
-        false
+        false,
+        0.0,
+        1.0,
+        0,
+        "average",
+        "straight"
       ]
     },
     {
@@ -447,11 +453,11 @@
       "type": "ImageOpsRoto",
       "pos": [
         1620,
-        1300
+        1660
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 7,
@@ -484,7 +490,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsRoto"
       },
       "widgets_values": [
@@ -505,11 +511,11 @@
       "type": "ImageOpsClamp",
       "pos": [
         2140,
-        1300
+        1660
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 8,
@@ -548,7 +554,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsClamp"
       },
       "widgets_values": [
@@ -563,11 +569,11 @@
       "type": "ImageOpsInvert",
       "pos": [
         2660,
-        1300
+        1660
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 9,
@@ -606,7 +612,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsInvert"
       },
       "widgets_values": [
@@ -620,11 +626,11 @@
       "type": "ImageOpsCrop",
       "pos": [
         60,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 10,
@@ -638,7 +644,6 @@
           "link": 7
         },
         {
-          "label": "Mask",
           "name": "mask",
           "type": "MASK",
           "shape": 7,
@@ -683,7 +688,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsCrop"
       },
       "widgets_values": [
@@ -702,11 +707,11 @@
       "type": "ImageOpsCropStitch",
       "pos": [
         580,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 29,
@@ -765,14 +770,15 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsCropStitch"
       },
       "widgets_values": [
         false,
         0,
         0,
-        0.0
+        0.0,
+        "crop"
       ]
     },
     {
@@ -780,11 +786,11 @@
       "type": "ImageOpsTransform",
       "pos": [
         1100,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 11,
@@ -823,7 +829,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsTransform"
       },
       "widgets_values": [
@@ -833,11 +839,17 @@
         8.0,
         1.1,
         "none",
-        "nearest",
+        "bicubic",
         false,
         "transparent",
         "#000000",
-        false
+        false,
+        0.5,
+        0.5,
+        1.0,
+        1.0,
+        0.0,
+        0.0
       ]
     },
     {
@@ -845,11 +857,11 @@
       "type": "ImageOpsCornerPin",
       "pos": [
         1620,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 12,
@@ -861,6 +873,12 @@
           "type": "IMAGE,VIDEO",
           "shape": 7,
           "link": 13
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "shape": 7,
+          "link": null
         }
       ],
       "outputs": [
@@ -882,7 +900,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsCornerPin"
       },
       "widgets_values": [
@@ -907,11 +925,11 @@
       "type": "ImageOpsPadOut",
       "pos": [
         2140,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 13,
@@ -954,7 +972,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsPadOut"
       },
       "widgets_values": [
@@ -967,7 +985,13 @@
         "constant",
         "#000000",
         32,
-        false
+        false,
+        "fixed",
+        1024,
+        1024,
+        0.75,
+        0.5,
+        0.5
       ]
     },
     {
@@ -975,11 +999,11 @@
       "type": "ImageOpsDistort",
       "pos": [
         2660,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 14,
@@ -993,7 +1017,6 @@
           "link": 15
         },
         {
-          "label": "Displacement",
           "name": "displacement",
           "type": "IMAGE,VIDEO",
           "shape": 7,
@@ -1025,7 +1048,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsDistort"
       },
       "widgets_values": [
@@ -1040,6 +1063,7 @@
         false,
         "bilinear",
         "border",
+        false,
         false
       ]
     },
@@ -1048,11 +1072,11 @@
       "type": "ImageOpsSpherize",
       "pos": [
         3180,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 15,
@@ -1091,7 +1115,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsSpherize"
       },
       "widgets_values": [
@@ -1103,7 +1127,11 @@
         "border",
         "from_input",
         512,
-        512
+        512,
+        0.0,
+        0.0,
+        0.0,
+        0.0
       ]
     },
     {
@@ -1111,11 +1139,11 @@
       "type": "ImageOpsCameraShake",
       "pos": [
         3700,
-        2510
+        3230
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 16,
@@ -1154,7 +1182,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsCameraShake"
       },
       "widgets_values": [
@@ -1167,6 +1195,7 @@
         24,
         12.0,
         12345,
+        "fixed",
         "bilinear",
         "mirror",
         "#000000",
@@ -1178,11 +1207,11 @@
       "type": "ImageOpsBlur",
       "pos": [
         60,
-        3720
+        4800
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 17,
@@ -1221,7 +1250,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsBlur"
       },
       "widgets_values": [
@@ -1229,7 +1258,8 @@
         "gaussian",
         3,
         0.0,
-        false
+        false,
+        "linear"
       ]
     },
     {
@@ -1237,11 +1267,11 @@
       "type": "ImageOpsColorAjust",
       "pos": [
         580,
-        3720
+        4800
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 18,
@@ -1280,7 +1310,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsColorAjust"
       },
       "widgets_values": [
@@ -1301,10 +1331,6 @@
         0.0,
         0.0,
         0.0,
-        0.0,
-        0.0,
-        0.0,
-        0.0,
         1.0,
         0.0,
         0.0,
@@ -1312,7 +1338,11 @@
         0.0,
         0.0,
         0.0,
+        0.0,
+        0.0,
         1.0,
+        0.0,
+        0.0,
         0.0,
         0.0,
         0.0,
@@ -1334,7 +1364,14 @@
             ]
           ],
           "interpolation": "monotone_cubic"
-        }
+        },
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        1.0,
+        1.0,
+        0.0
       ]
     },
     {
@@ -1342,11 +1379,11 @@
       "type": "ImageOpsGrain",
       "pos": [
         1100,
-        3720
+        4800
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 19,
@@ -1385,7 +1422,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsGrain"
       },
       "widgets_values": [
@@ -1399,6 +1436,7 @@
         1,
         12.0,
         12345,
+        "fixed",
         false
       ]
     },
@@ -1407,11 +1445,11 @@
       "type": "ImageOpsVignette",
       "pos": [
         1620,
-        3720
+        4800
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 20,
@@ -1450,7 +1488,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsVignette"
       },
       "widgets_values": [
@@ -1469,11 +1507,11 @@
       "type": "ImageOpsChromaticAberration",
       "pos": [
         2140,
-        3720
+        4800
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 21,
@@ -1512,7 +1550,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsChromaticAberration"
       },
       "widgets_values": [
@@ -1528,11 +1566,11 @@
       "type": "ImageOpsBloom",
       "pos": [
         2660,
-        3720
+        4800
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 22,
@@ -1571,7 +1609,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsBloom"
       },
       "widgets_values": [
@@ -1579,7 +1617,8 @@
         0.8,
         0.5,
         12,
-        false
+        false,
+        "linear"
       ]
     },
     {
@@ -1587,11 +1626,11 @@
       "type": "ImageOpsDefocus",
       "pos": [
         3180,
-        3720
+        4800
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 23,
@@ -1643,7 +1682,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsDefocus"
       },
       "widgets_values": [
@@ -1656,7 +1695,8 @@
         0.9,
         1.5,
         false,
-        false
+        false,
+        "linear"
       ]
     },
     {
@@ -1664,11 +1704,11 @@
       "type": "ImageOpsText",
       "pos": [
         60,
-        4930
+        6370
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 24,
@@ -1707,7 +1747,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsText"
       },
       "widgets_values": [
@@ -1732,11 +1772,11 @@
       "type": "ImageOpsDraw",
       "pos": [
         580,
-        4930
+        6370
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 25,
@@ -1774,7 +1814,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsDraw"
       },
       "widgets_values": [
@@ -1803,11 +1843,11 @@
       "type": "ImageOpsMerge",
       "pos": [
         60,
-        6140
+        7940
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 26,
@@ -1855,7 +1895,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsMerge"
       },
       "widgets_values": [
@@ -1872,11 +1912,11 @@
       "type": "ImageOpsComp",
       "pos": [
         580,
-        6140
+        7940
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 27,
@@ -1928,7 +1968,7 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsComp"
       },
       "widgets_values": [
@@ -1939,7 +1979,8 @@
         1024,
         "#000000",
         "{\"version\":1,\"layers\":[{\"slot\":\"image_1\",\"center_x\":0.5,\"center_y\":0.5,\"scale\":1,\"rotate_deg\":0,\"opacity\":1,\"mode\":\"over\",\"enabled\":true},{\"slot\":\"image_2\",\"center_x\":0.5,\"center_y\":0.5,\"scale\":0.5,\"rotate_deg\":0,\"opacity\":0.8,\"mode\":\"screen\",\"enabled\":true}]}",
-        false
+        false,
+        "color"
       ]
     },
     {
@@ -1947,11 +1988,11 @@
       "type": "ImageOpsPreview",
       "pos": [
         1100,
-        6140
+        7940
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 30,
@@ -1997,14 +2038,17 @@
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsPreview"
       },
       "widgets_values": [
-        "auto",
-        "images",
         "wipe",
-        0.5
+        0.5,
+        "rgb",
+        0.0,
+        1.0,
+        "images",
+        false
       ]
     },
     {
@@ -2012,29 +2056,47 @@
       "type": "ImageOpsAppend",
       "pos": [
         60,
-        7350
+        9510
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 28,
       "mode": 0,
       "inputs": [
         {
-          "label": "Images/Video 1",
-          "name": "image_1",
+          "name": "clips",
+          "type": "COMFY_AUTOGROW_V3",
+          "link": null
+        },
+        {
+          "name": "audio",
+          "type": "AUDIO",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "label": "image_1",
+          "name": "clips.image_1",
           "type": "IMAGE,VIDEO",
           "shape": 7,
           "link": 35
         },
         {
-          "label": "Images/Video 2",
-          "name": "image_2",
+          "label": "image_2",
+          "name": "clips.image_2",
           "type": "IMAGE,VIDEO",
           "shape": 7,
           "link": 36
+        },
+        {
+          "label": "image_3",
+          "name": "clips.image_3",
+          "type": "IMAGE,VIDEO",
+          "shape": 7,
+          "link": null
         }
       ],
       "outputs": [
@@ -2065,19 +2127,32 @@
           "name": "video",
           "type": "VIDEO",
           "links": null
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": null
         }
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsAppend"
       },
       "widgets_values": [
         false,
-        "strict",
-        "{\"version\":1,\"clips\":[]}",
+        "{\"version\":2,\"clips\":[]}",
+        "first",
+        "contain",
+        "color",
+        "#000000",
+        0.0,
+        "crossfade",
+        12,
+        "replace",
+        1.0,
         24.0,
-        "opaque"
+        24
       ]
     },
     {
@@ -2085,11 +2160,11 @@
       "type": "ImageOpsFrameRange",
       "pos": [
         580,
-        7350
+        9510
       ],
       "size": [
         470,
-        960
+        1320
       ],
       "flags": {},
       "order": 31,
@@ -2099,7 +2174,20 @@
           "label": "Image/Video",
           "name": "image",
           "type": "IMAGE,VIDEO",
+          "shape": 7,
           "link": 37
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "video",
+          "type": "VIDEO",
+          "shape": 7,
+          "link": null
         }
       ],
       "outputs": [
@@ -2117,22 +2205,52 @@
           "name": "video",
           "type": "VIDEO",
           "links": null
+        },
+        {
+          "name": "mask",
+          "type": "MASK",
+          "links": null
+        },
+        {
+          "name": "fps",
+          "type": "FLOAT",
+          "links": null
+        },
+        {
+          "name": "frame_indices",
+          "type": "STRING",
+          "links": null
         }
       ],
       "properties": {
         "cnr_id": "majoor-imageops",
-        "ver": "0.6.3",
+        "ver": "0.7.0",
         "Node name for S&R": "ImageOpsFrameRange"
       },
       "widgets_values": [
         false,
+        "range",
         0,
         -1,
-        false,
+        1,
+        "0-23",
         0,
-        false,
+        "bounce",
+        1.0,
+        0.0,
+        0,
+        0,
+        "selection",
+        24,
         "loop",
-        24
+        "interactive",
+        24.0,
+        {
+          "trim": {
+            "start_time": 0.0,
+            "duration": 0.0
+          }
+        }
       ]
     }
   ],
@@ -2414,7 +2532,7 @@
       1,
       0,
       31,
-      0,
+      2,
       "IMAGE"
     ],
     [
@@ -2422,7 +2540,7 @@
       4,
       0,
       31,
-      1,
+      3,
       "IMAGE"
     ],
     [
@@ -2442,7 +2560,7 @@
         0,
         0,
         2150,
-        1110
+        1470
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -2453,9 +2571,9 @@
       "title": "IMAGE MASK AND CHANNEL",
       "bounding": [
         0,
-        1210,
+        1570,
         3190,
-        1110
+        1470
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -2466,9 +2584,9 @@
       "title": "IMAGE TRANSFORMATION            ( MOVE / ROTATE / SCALE / DISTORT )",
       "bounding": [
         0,
-        2420,
+        3140,
         4230,
-        1110
+        1470
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -2479,9 +2597,9 @@
       "title": "IMAGE EFFECT",
       "bounding": [
         0,
-        3630,
+        4710,
         3710,
-        1110
+        1470
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -2492,9 +2610,9 @@
       "title": "IMAGE TEXT AND DRAW",
       "bounding": [
         0,
-        4840,
+        6280,
         1110,
-        1110
+        1470
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -2505,9 +2623,9 @@
       "title": "IMAGE  COMPOSITION",
       "bounding": [
         0,
-        6050,
+        7850,
         1630,
-        1110
+        1470
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -2518,9 +2636,9 @@
       "title": "IMAGE TEMPORAL AND TIMELINE",
       "bounding": [
         0,
-        7260,
+        9420,
         1110,
-        1110
+        1470
       ],
       "color": "#3f789e",
       "font_size": 24,
@@ -2536,7 +2654,7 @@
         200
       ]
     },
-    "frontendVersion": "1.53.6"
+    "frontendVersion": "1.62.3"
   },
   "version": 0.4
 }

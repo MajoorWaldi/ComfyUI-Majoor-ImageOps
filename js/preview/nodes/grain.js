@@ -1,58 +1,23 @@
-import { findWidget, setWidgetBooleanValue, setWidgetStringValue, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
+import { addControl, findWidget, setControl, setWidgetBooleanValue, setWidgetStringValue, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
 const NODE_CLASS = "ImageOpsGrain";
+const PRESETS = {
+  clean: { amount: 0.02, blend: "add", mono: false },
+  subtle: { amount: 0.06, blend: "overlay", mono: false },
+  cinema: { amount: 0.12, blend: "soft_light", mono: false },
+  "b&w": { amount: 0.18, blend: "overlay", mono: true },
+  heavy: { amount: 0.35, blend: "soft_light", mono: false }
+};
 function isNode(node) {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
 }
-function createGrainControlsUi(node) {
-  const controls = document.createElement("div");
-  controls.style.marginTop = "8px";
-  controls.style.display = "flex";
-  controls.style.flexDirection = "column";
-  controls.style.gap = "6px";
-  controls.style.width = "100%";
-  const label = document.createElement("div");
-  label.textContent = "Presets";
-  label.style.fontSize = "11px";
-  label.style.opacity = "0.78";
-  label.style.fontFamily = "var(--comfy-font-sans, Inter, sans-serif)";
-  controls.appendChild(label);
-  const presetsRow = document.createElement("div");
-  presetsRow.style.cssText = "display:flex;gap:4px;flex-wrap:wrap;width:100%";
-  const presets = [
-    { label: "Clean", amount: 0.02, blend: "add", mono: false },
-    { label: "Subtle", amount: 0.06, blend: "overlay", mono: false },
-    { label: "Cinema", amount: 0.12, blend: "soft_light", mono: false },
-    { label: "B&W", amount: 0.18, blend: "overlay", mono: true },
-    { label: "Heavy", amount: 0.35, blend: "soft_light", mono: false }
-  ];
-  for (const preset of presets) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.textContent = preset.label;
-    btn.title = `Preset: amount ${Math.round(preset.amount * 100)}%, ${preset.blend}, ${preset.mono ? "mono" : "rgb"}`;
-    btn.style.cssText = "background:#2a2a2a;color:#ddd;border:1px solid #444;border-radius:4px;padding:3px 8px;cursor:pointer;font-size:11px;transition:background 0.15s";
-    btn.addEventListener("mouseenter", () => {
-      btn.style.background = "#3a3a3a";
-    });
-    btn.addEventListener("mouseleave", () => {
-      btn.style.background = "#2a2a2a";
-    });
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setWidgetValue(findWidget(node, "amount"), preset.amount);
-      setWidgetStringValue(findWidget(node, "blend_mode"), preset.blend);
-      setWidgetBooleanValue(findWidget(node, "monochrome"), preset.mono);
-      node.graph?.setDirtyCanvas?.(true, true);
-    });
-    presetsRow.appendChild(btn);
-  }
-  controls.appendChild(presetsRow);
-  return { controls };
-}
-const GRAIN_BLEND_MODES = /* @__PURE__ */ new Set(["add", "overlay", "soft_light"]);
-function hideGrainWidgets(node) {
-  if (!isNode(node)) return;
+function attachGrainControls(node) {
+  addControl(node, { type: "combo", name: "preset", value: "custom", options: { values: ["custom", ...Object.keys(PRESETS)] }, before: "amount" }, (name) => {
+    const preset = PRESETS[name];
+    if (!preset) return;
+    setWidgetValue(findWidget(node, "amount"), preset.amount);
+    setWidgetStringValue(findWidget(node, "blend_mode"), preset.blend);
+    setWidgetBooleanValue(findWidget(node, "monochrome"), preset.mono);
+  });
 }
 function getGrainInfoText(node) {
   const amount = Math.round(Math.max(0, Math.min(1, widgetNumber(node, "amount", 0.08))) * 100);
@@ -65,13 +30,16 @@ function getGrainInfoText(node) {
 }
 function syncGrainWidgets(node) {
   if (!isNode(node)) return;
-  hideGrainWidgets(node);
+  const amount = widgetNumber(node, "amount", 0.08);
+  const blend = widgetString(node, "blend_mode", "add");
+  const mono = widgetBoolean(node, "monochrome", true);
+  const match = Object.entries(PRESETS).find(([, preset]) => Math.abs(preset.amount - amount) < 1e-6 && preset.blend === blend && preset.mono === mono);
+  setControl(node, "preset", match?.[0] ?? "custom");
 }
 export {
   NODE_CLASS,
-  createGrainControlsUi,
+  attachGrainControls,
   getGrainInfoText,
-  hideGrainWidgets,
   isNode,
   syncGrainWidgets
 };

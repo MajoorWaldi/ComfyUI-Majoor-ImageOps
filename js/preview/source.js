@@ -52,6 +52,16 @@ function makeViewUrl(api, rawFilename) {
   }
   return api.apiURL(`/view?${qs.toString()}`);
 }
+const proxyScales = /* @__PURE__ */ new WeakMap();
+function setProxyScale(canvas, scale) {
+  proxyScales.set(canvas, scale);
+}
+function hasProxyScale(canvas) {
+  return proxyScales.has(canvas);
+}
+function proxyScale(canvas) {
+  return proxyScales.get(canvas) ?? 1;
+}
 function fitWithinMaxSize(width, height, maxSize) {
   const safeWidth = Math.max(1, Math.round(width || 1));
   const safeHeight = Math.max(1, Math.round(height || 1));
@@ -102,10 +112,16 @@ async function seekVideo(videoEl, time, timeoutMs = 1500) {
     videoEl.currentTime = time;
   });
 }
+function sourceWidth(source, fallback) {
+  if (source instanceof HTMLVideoElement) return source.videoWidth || fallback;
+  if (source instanceof HTMLImageElement) return source.naturalWidth || fallback;
+  return Number(source.width) || fallback;
+}
 function renderImageSourceToCanvas(node, source, width, height, slot) {
   node.__imageops_media ?? (node.__imageops_media = {});
   const st = node.__imageops_media;
   const canvas = ensureCanvasSize(st[slot], width, height);
+  setProxyScale(canvas, canvas.width / sourceWidth(source, canvas.width));
   const ctx = canvas.getContext("2d");
   if (!ctx) return canvas;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -116,6 +132,8 @@ function renderImageSourceToCanvas(node, source, width, height, slot) {
   return canvas;
 }
 function resolveNodeIntrinsicMediaSize(node, fallbackCanvas) {
+  const video = node.__imageops_media?.videoEl;
+  if (video && video.videoWidth > 0 && video.videoHeight > 0) return { width: video.videoWidth, height: video.videoHeight };
   const nativeImage = getNativePreviewImage(node);
   if (nativeImage && nativeImage.naturalWidth > 0 && nativeImage.naturalHeight > 0) {
     return {
@@ -142,6 +160,8 @@ function resolveNodeIntrinsicMediaSize(node, fallbackCanvas) {
       height: Math.max(1, previewMedia.height)
     };
   }
+  const scale = fallbackCanvas ? proxyScales.get(fallbackCanvas) : void 0;
+  if (fallbackCanvas && scale) return { width: Math.max(1, Math.round(fallbackCanvas.width / scale)), height: Math.max(1, Math.round(fallbackCanvas.height / scale)) };
   for (const widget of node.widgets ?? []) {
     const element = widget?.element;
     if (!element) continue;
@@ -205,7 +225,75 @@ async function ensureBitmap(node, url) {
   st.lastBitmap = bmp;
   return bmp;
 }
+const videoCleanupNodes = /* @__PURE__ */ new WeakSet();
+function releaseWithNode(node) {
+  if (videoCleanupNodes.has(node)) return;
+  videoCleanupNodes.add(node);
+  const owner = node;
+  const previous = owner.onRemoved;
+  owner.onRemoved = function(...args) {
+    disposeMediaState(node);
+    return previous?.apply(this, args);
+  };
+}
+function releaseVideo(video) {
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+}
+const MAX_PLAYERS = 6;
+const PLAY_DRIFT = 0.1;
+async function renderVideoFrame(node, url, size, source) {
+  releaseWithNode(node);
+  const media = node.__imageops_media ?? (node.__imageops_media = {});
+  const players = media.players ?? (media.players = /* @__PURE__ */ new Map());
+  let player = players.get(source.key);
+  if (player?.url !== url) {
+    if (player) releaseVideo(player.video);
+    const video2 = document.createElement("video");
+    video2.preload = "auto";
+    video2.muted = true;
+    video2.playsInline = true;
+    video2.src = url;
+    player = { video: video2, url };
+  }
+  players.delete(source.key);
+  players.set(source.key, player);
+  for (const [key, old] of players) {
+    if (players.size <= MAX_PLAYERS) break;
+    releaseVideo(old.video);
+    players.delete(key);
+  }
+  const { video } = player;
+  window.clearTimeout(player.idle);
+  player.idle = window.setTimeout(() => video.pause(), 500);
+  await waitForVideoReady(video);
+  if (video.readyState < 1) return player.canvas ?? null;
+  const frame = 1 / source.fps;
+  const time = Math.max(0, Math.min(video.duration - frame / 2, (source.frame + 0.5) * frame));
+  const playing = source.rate >= 0.25 && source.rate <= 4;
+  if (playing) {
+    const late = Math.max(-0.15, Math.min(0.15, (time - video.currentTime) * 3));
+    const speed = Math.round(source.rate * (1 + late) * 50) / 50;
+    if (video.playbackRate !== speed) video.playbackRate = speed;
+    if (video.paused) void video.play().catch(() => {
+    });
+  } else if (!video.paused) {
+    video.pause();
+  }
+  if (Math.abs(video.currentTime - time) > (playing ? PLAY_DRIFT * Math.max(1, source.rate) : frame * 0.45)) await seekVideo(video, time);
+  if (video.readyState < 2) return player.canvas ?? null;
+  const { width, height } = fitWithinMaxSize(video.videoWidth, video.videoHeight, size);
+  const canvas = player.canvas = ensureCanvasSize(player.canvas, width, height);
+  setProxyScale(canvas, canvas.width / video.videoWidth);
+  const ctx = canvas.getContext("2d");
+  ctx.imageSmoothingQuality = "high";
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(video, 0, 0, width, height);
+  return canvas;
+}
 async function ensureVideoFrameCanvas(node, url, size, tick = 0) {
+  releaseWithNode(node);
   node.__imageops_media ?? (node.__imageops_media = {});
   const st = node.__imageops_media;
   if (!st.videoEl || st.lastVideoURL !== url) {
@@ -269,6 +357,7 @@ async function ensureVideoFrameCanvas(node, url, size, tick = 0) {
     c = next;
   }
   st.videoCanvas = c;
+  setProxyScale(c, c.width / (v.videoWidth || c.width));
   const ctx = c.getContext("2d");
   if (!ctx) return c;
   if (st.holdTime != null) {
@@ -306,6 +395,9 @@ function disposeMediaState(node) {
     }
   } catch {
   }
+  for (const { video } of st.players?.values() ?? []) releaseVideo(video);
+  st.players = void 0;
+  st.videoInfo = void 0;
   try {
     st.lastBitmap?.close();
   } catch {
@@ -330,8 +422,12 @@ export {
   ensureImageElement,
   ensureVideoFrameCanvas,
   fitWithinMaxSize,
+  hasProxyScale,
   makeViewUrl,
   parseAnnotated,
+  proxyScale,
   renderImageSourceToCanvas,
-  resolveNodeIntrinsicMediaSize
+  renderVideoFrame,
+  resolveNodeIntrinsicMediaSize,
+  setProxyScale
 };

@@ -1,7 +1,7 @@
 [project]
 name = "majoor-imageops"
 description = "Essential Nodes Pack for Images Processing for ComfyUI, with a live embedded preview inside the node (no queue) for supported chains."
-version = "0.6.3"
+version = "0.8.0"
 requires-python = ">=3.10, <3.15"
 license = {file = "LICENSE"} 
 authors = [
@@ -27,8 +27,7 @@ DisplayName = "ComfyUI-Majoor-ImageOps"
 Icon = ""
 includes = [] 
 # Minimum ComfyUI version required for V3 node schema (comfy_api.latest.io).
-# v0.19.0 is the earliest release providing every comfy_api.latest.io symbol this
-# pack uses (Schema.has_intermediate_output, Schema.search_aliases, MultiType,
-# NumberDisplay, Hidden.*, Color). Enforced by the comfy-integration CI matrix in
+# v0.36.0 is the earliest tested release with every comfy_api.latest.io type this
+# pack uses (Layers and VideoEdit are the newest). Enforced by the comfy-integration CI matrix in
 # .github/workflows/ci.yml.
-"requires-comfyui" = ">=0.19.0"
+"requires-comfyui" = ">=0.36.0"

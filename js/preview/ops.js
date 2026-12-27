@@ -3,7 +3,7 @@ import { colorOps } from "./ops/color.js";
 import { geometryOps } from "./ops/geometry.js";
 import { renderCompPreview } from "./ops/blend.js";
 import { renderDrawNodePreview } from "./ops/procedural.js";
-import { ops as runtimeOps } from "./ops/implementation.js";
+import { roto } from "./ops/roto.js";
 import { lensOps } from "./ops/lens.js";
 import { maskOps } from "./ops/masks.js";
 import { proceduralOps } from "./ops/procedural.js";
@@ -16,14 +16,14 @@ import { maskOps as maskOps2 } from "./ops/masks.js";
 import { proceduralOps as proceduralOps2 } from "./ops/procedural.js";
 import { videoOps as videoOps2 } from "./ops/video.js";
 const ops = {
-  ...runtimeOps,
   ...colorOps,
   ...geometryOps,
   ...blendOps,
   ...maskOps,
   ...proceduralOps,
   ...lensOps,
-  ...videoOps
+  ...videoOps,
+  roto
 };
 export {
   blendOps2 as blendOps,

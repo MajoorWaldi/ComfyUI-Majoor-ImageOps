@@ -1,42 +1,99 @@
 import torch
-from comfy_api.latest import io
 from comfy_api.input import CurveInput
-from ._helpers import _apply_mask_to_image, _apply_color_adjust, _prepare_effect_mask, _resolve_mask_output_source, _scalar, _select_media_tensor, apply_per_frame_bypass
-from ._progress import start_progress
-from ._preview import build_node_preview_result
-from .core.curve import CURVE_LUT_SIZE, apply_curve_lut, is_identity_lut
-from .core.video_io import extract_video_fps_audio, media_to_video
+from comfy_api.latest import io
 
-def _apply_master_curve(image, curve):
-    if curve is None:
-        return image
-    lut = torch.from_numpy(CurveInput.from_raw(curve).to_lut(CURVE_LUT_SIZE)).float()
-    if is_identity_lut(lut):
-        return image
-    return apply_curve_lut(image, lut)
+from ._effect import CATEGORY, image_input, mask_input, media_outputs, run_filter
+from .core.color import ZONES, grade, linear_to_srgb, srgb_to_linear
+from .core.curve import CURVE_LUT_SIZE, apply_curve_lut, is_identity_lut
+from .core.params import scalar
+
+ZONE_SLIDERS = ("temperature", "tint", "contrast", "saturation", "vibrance", "gamma", "brightness")
+
+# Ends of the colour ramp drawn behind a slider.
+RAMPS = {
+    "temperature": ([64, 128, 255], [200, 200, 200], [255, 160, 48]),
+    "tint": ([64, 200, 96], [200, 200, 200], [224, 80, 208]),
+    "hue": ([0, 255, 255], [0, 0, 255], [255, 0, 255], [255, 0, 0], [255, 255, 0], [0, 255, 0], [0, 255, 255]),
+    "saturation": ([128, 128, 128], [160, 112, 112], [255, 32, 32]),
+    "vibrance": ([128, 128, 128], [160, 112, 112], [255, 32, 32]),
+}
+
+
+def _slider(name: str, limit: float = 100.0, low: float | None = None) -> io.Float.Input:
+    ramp = RAMPS.get(name.rsplit("_", 1)[-1])
+    options = {"default": 0.0, "min": -limit if low is None else low, "max": limit, "step": 1.0, "round": 0.001}
+    if ramp is None:
+        return io.Float.Input(name, display_mode=io.NumberDisplay.slider, **options)
+    stops = [{"offset": index / (len(ramp) - 1), "color": color} for index, color in enumerate(ramp)]
+    return io.Float.Input(name, display_mode=io.NumberDisplay.gradient_slider, gradient_stops=stops, **options)
+
+
+def _gamma(name: str) -> io.Float.Input:
+    return io.Float.Input(name, default=1.0, min=0.2, max=2.2, step=0.01, display_mode=io.NumberDisplay.slider, round=0.001)
+
+
+def _grade_slider(name: str, default: float, low: float, high: float, tooltip: str) -> io.Float.Input:
+    return io.Float.Input(name, default=default, min=low, max=high, step=0.01, display_mode=io.NumberDisplay.slider, round=0.0001, optional=True, tooltip=tooltip)
+
 
 class ImageOpsColorAjust(io.ComfyNode):
 
     @classmethod
     def define_schema(cls) -> io.Schema:
-        return io.Schema(node_id='ImageOpsColorAjust', display_name='〽️ Image Ops Color Correct', category='image/imageops', essentials_category='Image Tools', search_aliases=['color correct', 'color', 'grade', 'grading', 'hue', 'saturation', 'brightness', 'contrast', 'gamma', 'temperature'], inputs=[io.Boolean.Input('bypass', default=False), io.Float.Input('temperature', default=0.0, min=-100.0, max=100.0, step=5.0, display_mode=io.NumberDisplay('slider'), round=0.001), io.Float.Input('tint', default=0.0, min=-100.0, max=100.0, step=5.0, display_mode=io.NumberDisplay('slider'), round=0.001), io.Float.Input('hue', default=0.0, min=-180.0, max=180.0, step=5.0, display_mode=io.NumberDisplay('slider'), round=0.001), io.Float.Input('brightness', default=0.0, min=-100.0, max=100.0, step=5.0, display_mode=io.NumberDisplay('slider'), round=0.001), io.Float.Input('contrast', default=0.0, min=-100.0, max=100.0, step=5.0, display_mode=io.NumberDisplay('slider'), round=0.001), io.Float.Input('saturation', default=0.0, min=-100.0, max=100.0, step=5.0, display_mode=io.NumberDisplay('slider'), round=0.001), io.Float.Input('vibrance', default=0.0, min=-100.0, max=100.0, step=5.0, display_mode=io.NumberDisplay('slider'), round=0.001), io.Float.Input('gamma', default=1.0, min=0.2, max=2.2, step=0.1, display_mode=io.NumberDisplay('slider'), round=0.001), io.Combo.Input('input_space', options=['srgb', 'linear'], default='srgb', tooltip='Color space of the incoming image. Use linear for scene-linear/HDR sources so this node does not gamma-encode them twice.'), io.Float.Input('shadows_hue', default=0.0, min=-180.0, max=180.0, step=1.0, round=0.001), io.Float.Input('shadows_amount', default=0.0, min=0.0, max=100.0, step=1.0, round=0.001), io.Float.Input('midtones_hue', default=0.0, min=-180.0, max=180.0, step=1.0, round=0.001), io.Float.Input('midtones_amount', default=0.0, min=0.0, max=100.0, step=1.0, round=0.001), io.Float.Input('highlights_hue', default=0.0, min=-180.0, max=180.0, step=1.0, round=0.001), io.Float.Input('highlights_amount', default=0.0, min=0.0, max=100.0, step=1.0, round=0.001), io.Float.Input('shadows_temperature', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('shadows_tint', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('shadows_contrast', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('shadows_saturation', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('shadows_vibrance', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('shadows_gamma', default=1.0, min=0.2, max=2.2, step=0.01, round=0.001), io.Float.Input('shadows_brightness', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('midtones_temperature', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('midtones_tint', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('midtones_contrast', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('midtones_saturation', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('midtones_vibrance', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('midtones_gamma', default=1.0, min=0.2, max=2.2, step=0.01, round=0.001), io.Float.Input('midtones_brightness', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('highlights_temperature', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('highlights_tint', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('highlights_contrast', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('highlights_saturation', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('highlights_vibrance', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Float.Input('highlights_gamma', default=1.0, min=0.2, max=2.2, step=0.01, round=0.001), io.Float.Input('highlights_brightness', default=0.0, min=-100.0, max=100.0, step=1.0, round=0.001), io.Boolean.Input('invert_mask', default=False), io.MultiType.Input('image', types=[io.Image, io.Video], tooltip='Images/Video input. Accepts IMAGE batches and VIDEO frame sources.', display_name='Images/Video', optional=True, extra_dict={'forceInput': True}), io.Mask.Input('mask', optional=True), io.Curve.Input('curve', optional=True, tooltip='Master curve applied to the RGB channels after the adjustments. HDR values outside 0-1 keep their overshoot.')], outputs=[io.Image.Output('image', display_name='image'), io.Mask.Output('mask', display_name='mask'), io.Video.Output('video', display_name='video', tooltip='Native VIDEO output. Carries the real audio/fps when a VIDEO (not a plain IMAGE batch) was connected.')])
+        zones = []
+        for zone in ZONES:
+            zones += [_slider(f"{zone}_hue", 180.0), _slider(f"{zone}_amount", low=0.0)]
+            zones += [_gamma(f"{zone}_{name}") if name == "gamma" else _slider(f"{zone}_{name}") for name in ZONE_SLIDERS]
+        return io.Schema(
+            node_id="ImageOpsColorAjust",
+            display_name="〽️ Image Ops Color Correct",
+            category=CATEGORY,
+            essentials_category="Image Tools",
+            description="Grade and color correction in linear light, global or by shadows, midtones and highlights, with a master curve.",
+            search_aliases=["color correct", "color", "grade", "grading", "exposure", "lift gamma gain", "hue", "saturation", "brightness", "contrast", "gamma", "temperature"],
+            inputs=[
+                io.Boolean.Input("bypass", default=False),
+                _slider("temperature"),
+                _slider("tint"),
+                _slider("hue", 180.0),
+                _slider("brightness"),
+                _slider("contrast"),
+                _slider("saturation"),
+                _slider("vibrance"),
+                _gamma("gamma"),
+                io.Combo.Input("input_space", options=["srgb", "linear"], default="srgb", tooltip="Encoding of the image. Use linear for scene-linear or HDR sources."),
+                *zones,
+                io.Boolean.Input("invert_mask", default=False),
+                image_input(),
+                mask_input(),
+                io.Curve.Input("curve", optional=True, tooltip="Master curve, applied last. HDR values outside 0-1 keep their overshoot."),
+                _grade_slider("exposure", 0.0, -10.0, 10.0, "Exposure in stops."),
+                _grade_slider("blackpoint", 0.0, -1.0, 1.0, "Linear value sent to 0."),
+                _grade_slider("whitepoint", 1.0, 0.01, 10.0, "Linear value sent to 1."),
+                _grade_slider("lift", 0.0, -1.0, 1.0, "Raises black, keeps white."),
+                _grade_slider("gain", 1.0, 0.0, 10.0, "Scales white, keeps black."),
+                _grade_slider("multiply", 1.0, 0.0, 10.0, "Multiplies linear values."),
+                _grade_slider("offset", 0.0, -1.0, 1.0, "Added to linear values."),
+            ],
+            outputs=media_outputs(),
+        )
 
     @classmethod
-    def execute(cls, image=None, bypass=False, temperature=0.0, tint=0.0, hue=0.0, brightness=0.0, contrast=0.0, saturation=0.0, vibrance=0.0, gamma=1.0, input_space='srgb', shadows_hue=0.0, shadows_amount=0.0, midtones_hue=0.0, midtones_amount=0.0, highlights_hue=0.0, highlights_amount=0.0, shadows_temperature=0.0, shadows_tint=0.0, shadows_contrast=0.0, shadows_saturation=0.0, shadows_vibrance=0.0, shadows_gamma=1.0, shadows_brightness=0.0, midtones_temperature=0.0, midtones_tint=0.0, midtones_contrast=0.0, midtones_saturation=0.0, midtones_vibrance=0.0, midtones_gamma=1.0, midtones_brightness=0.0, highlights_temperature=0.0, highlights_tint=0.0, highlights_contrast=0.0, highlights_saturation=0.0, highlights_vibrance=0.0, highlights_gamma=1.0, highlights_brightness=0.0, invert_mask=False, video=None, mask=None, curve=None, **kwargs):
-        source = _select_media_tensor(image, video, working_set=4)
-        fps, audio, sample_rate = extract_video_fps_audio(image)
-        effect_mask = _prepare_effect_mask(mask, source, invert_mask=invert_mask)
-        output_mask = _resolve_mask_output_source(mask, source, invert_mask=invert_mask)
-        progress = start_progress()
-        if isinstance(bypass, bool) and bypass:
-            progress.finish()
-            return build_node_preview_result(source, (source, output_mask, media_to_video(source, fps, audio, sample_rate)), prefix='imageops_color_ajust')
-        if isinstance(bypass, (list, tuple)) and all(bypass):
-            progress.finish()
-            return build_node_preview_result(source, (source, output_mask, media_to_video(source, fps, audio, sample_rate)), prefix='imageops_color_ajust')
-        result = _apply_color_adjust(source, temperature, tint, hue, brightness, contrast, saturation, vibrance, gamma, shadows_hue, shadows_amount, midtones_hue, midtones_amount, highlights_hue, highlights_amount, input_space=input_space, shadows_temperature=shadows_temperature, shadows_tint=shadows_tint, shadows_contrast=shadows_contrast, shadows_saturation=shadows_saturation, shadows_vibrance=shadows_vibrance, shadows_gamma=shadows_gamma, shadows_brightness=shadows_brightness, midtones_temperature=midtones_temperature, midtones_tint=midtones_tint, midtones_contrast=midtones_contrast, midtones_saturation=midtones_saturation, midtones_vibrance=midtones_vibrance, midtones_gamma=midtones_gamma, midtones_brightness=midtones_brightness, highlights_temperature=highlights_temperature, highlights_tint=highlights_tint, highlights_contrast=highlights_contrast, highlights_saturation=highlights_saturation, highlights_vibrance=highlights_vibrance, highlights_gamma=highlights_gamma, highlights_brightness=highlights_brightness)
-        result = _apply_master_curve(result, curve)
-        result = _apply_mask_to_image(source, result, effect_mask)
-        result = apply_per_frame_bypass(source, result, bypass)
-        progress.finish()
-        return build_node_preview_result(result, (result, output_mask, media_to_video(result, fps, audio, sample_rate)), prefix='imageops_color_ajust')
+    def execute(cls, bypass, input_space, invert_mask, image=None, mask=None, curve=None, **params) -> io.NodeOutput:
+        encoded = scalar(input_space, str) != "linear"
+        lut = None
+        if curve is not None:
+            lut = torch.from_numpy(CurveInput.from_raw(curve).to_lut(CURVE_LUT_SIZE)).float()
+            if is_identity_lut(lut):
+                lut = None
+
+        def process(source, frames):
+            rgb = source[..., :3]
+            linear = srgb_to_linear(rgb) if encoded else rgb
+            graded = grade(linear, params, frames)
+            if graded is not linear:
+                rgb = linear_to_srgb(graded) if encoded else graded
+            result = torch.cat([rgb, source[..., 3:]], dim=-1)
+            return result if lut is None else apply_curve_lut(result, lut)
+
+        return run_filter(image, mask, invert_mask, bypass, process, working_set=8.0)

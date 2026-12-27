@@ -1,29 +1,14 @@
-import type { ComfyNode, CropDragMode, CropPreviewGeometry } from "../../types.js";
-import { clampCropCenter, clampCropScale, resolveCropAspectRatio, type CropRect } from "../crop.js";
+import type { ComfyNode, CropDragMode, CropPreviewGeometry, SourceRect } from "../../types.js";
+import { boolAny, numAny, strAny } from "../core/graph.js";
+import { clampCropCenter, clampCropScale, computeCropRect, resolveCropAspectRatio, type CropRect } from "../crop.js";
 import { markCanvasDirty } from "../shared/canvas.js";
-import { styleInlineAction } from "../shared/dom-styles.js";
 import { ensureState } from "../shared/state.js";
-import { findWidget, hideWidgetForGood, setWidgetBooleanValue, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
+import { findWidget, setWidgetBooleanValue, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
 
 export const NODE_CLASS = "ImageOpsCrop";
 
 export function isNode(node: ComfyNode): boolean {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
-}
-
-export function createCropResetButton(): HTMLButtonElement {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Reset";
-  styleInlineAction(button);
-  button.style.opacity = "0.85";
-  return button;
-}
-
-export function hideCropGeometryWidgets(node: ComfyNode): void {
-  hideWidgetForGood(node, findWidget(node, "crop_center_x"));
-  hideWidgetForGood(node, findWidget(node, "crop_center_y"));
-  hideWidgetForGood(node, findWidget(node, "crop_scale"));
 }
 
 export function resolveCropAspectRatioValue(node: ComfyNode, fallbackWidth: number = 1, fallbackHeight: number = 1): number {
@@ -48,14 +33,30 @@ export function getCropControlState(node: ComfyNode, fallbackWidth: number = 1, 
   };
 }
 
-export function setCropControlState(node: ComfyNode, centerX: number, centerY: number, scale: number, notify: boolean = true): void {
-  setWidgetValue(findWidget(node, "crop_center_x"), clampCropCenter(centerX), { notify });
-  setWidgetValue(findWidget(node, "crop_center_y"), clampCropCenter(centerY), { notify });
-  setWidgetValue(findWidget(node, "crop_scale"), clampCropScale(scale), { notify });
+/** Box a Crop takes in its source on a frame, in full-size pixels. */
+export function cropBoxOf(node: ComfyNode, sourceWidth: number, sourceHeight: number, frame: number = 0): SourceRect {
+  if (boolAny(node, ["bypass"], false, frame)) return { x: 0, y: 0, width: sourceWidth, height: sourceHeight };
+  const ratio = resolveCropAspectRatio(strAny(node, ["aspect_ratio"], "custom", frame), numAny(node, ["width"], sourceWidth), numAny(node, ["height"], sourceHeight));
+  const rect = computeCropRect(
+    sourceWidth,
+    sourceHeight,
+    ratio,
+    clampCropCenter(numAny(node, ["crop_center_x"], 0.5, frame)),
+    clampCropCenter(numAny(node, ["crop_center_y"], 0.5, frame)),
+    numAny(node, ["crop_scale"], 1, frame),
+  );
+  return { x: rect.x, y: rect.y, width: rect.cropWidth, height: rect.cropHeight };
 }
 
-export function resetCropControlState(node: ComfyNode): void {
-  setCropControlState(node, 0.5, 0.5, 1);
+/** Five decimals: less than a pixel, and it fits the slider. */
+function rounded(value: number): number {
+  return Math.round(value * 1e5) / 1e5;
+}
+
+export function setCropControlState(node: ComfyNode, centerX: number, centerY: number, scale: number, notify: boolean = true): void {
+  setWidgetValue(findWidget(node, "crop_center_x"), rounded(clampCropCenter(centerX)), { notify });
+  setWidgetValue(findWidget(node, "crop_center_y"), rounded(clampCropCenter(centerY)), { notify });
+  setWidgetValue(findWidget(node, "crop_scale"), rounded(clampCropScale(scale)), { notify });
 }
 
 export function isFreeCropResizeEnabled(node: ComfyNode): boolean {
@@ -92,8 +93,9 @@ export function getCropInfoText(node: ComfyNode): string {
   const preset = widgetString(node, "aspect_ratio", "custom");
   const width = Math.max(1, Math.round(widgetNumber(node, "width", 1024)));
   const height = Math.max(1, Math.round(widgetNumber(node, "height", 1024)));
-  const ratioLabel = preset === "custom" ? `${width}:${height}` : preset;
-  return `Crop preview (${ratioLabel} -> ${width}x${height})`;
+  const box = node.__imageops_state?.cropGeometry?.bbox;
+  const taken = box ? `${box.width}x${box.height} at ${box.x}, ${box.y}` : preset === "custom" ? `${width}:${height}` : preset;
+  return `Crop ${taken} -> ${width}x${height}`;
 }
 
 export function getCropInteractionMode(geometry: CropPreviewGeometry | null, x: number, y: number): CropDragMode | "move" | null {

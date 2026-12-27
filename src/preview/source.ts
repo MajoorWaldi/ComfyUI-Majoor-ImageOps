@@ -1,5 +1,5 @@
 // Media source helpers (v6)
-import type { AnnotatedFilename, ComfyAPI, ComfyNode, MediaState } from "../types.js";
+import type { AnnotatedFilename, ComfyAPI, ComfyNode, MediaState, SourceFrame } from "../types.js";
 import { getNativePreviewImage } from "./shared/media.js";
 
 const VIDEO_EXTS = new Set(["mp4", "mov", "webm", "mkv", "avi", "m4v", "flv", "wmv", "mpg", "mpeg", "ogv"]);
@@ -60,6 +60,21 @@ export function makeViewUrl(api: ComfyAPI, rawFilename: string): string | null {
     return api.apiURL(`/imageops/viewmedia?${qs.toString()}`);
   }
   return api.apiURL(`/view?${qs.toString()}`);
+}
+
+const proxyScales = new WeakMap<HTMLCanvasElement, number>();
+
+export function setProxyScale(canvas: HTMLCanvasElement, scale: number): void {
+  proxyScales.set(canvas, scale);
+}
+
+export function hasProxyScale(canvas: HTMLCanvasElement): boolean {
+  return proxyScales.has(canvas);
+}
+
+/** Preview pixels per full-size pixel: what a radius or an offset in pixels is multiplied by. */
+export function proxyScale(canvas: HTMLCanvasElement): number {
+  return proxyScales.get(canvas) ?? 1;
 }
 
 export function fitWithinMaxSize(width: number, height: number, maxSize: number): { width: number; height: number } {
@@ -123,6 +138,12 @@ async function seekVideo(videoEl: HTMLVideoElement, time: number, timeoutMs = 15
   });
 }
 
+function sourceWidth(source: CanvasImageSource, fallback: number): number {
+  if (source instanceof HTMLVideoElement) return source.videoWidth || fallback;
+  if (source instanceof HTMLImageElement) return source.naturalWidth || fallback;
+  return Number((source as HTMLCanvasElement | ImageBitmap).width) || fallback;
+}
+
 export function renderImageSourceToCanvas(
   node: ComfyNode,
   source: CanvasImageSource,
@@ -133,6 +154,7 @@ export function renderImageSourceToCanvas(
   node.__imageops_media ??= {} as MediaState;
   const st = node.__imageops_media!;
   const canvas = ensureCanvasSize(st[slot], width, height);
+  setProxyScale(canvas, canvas.width / sourceWidth(source, canvas.width));
   const ctx = canvas.getContext("2d");
   if (!ctx) return canvas;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
@@ -144,6 +166,9 @@ export function renderImageSourceToCanvas(
 }
 
 export function resolveNodeIntrinsicMediaSize(node: ComfyNode, fallbackCanvas: HTMLCanvasElement | null | undefined): { width: number; height: number } {
+  const video = node.__imageops_media?.videoEl;
+  if (video && video.videoWidth > 0 && video.videoHeight > 0) return { width: video.videoWidth, height: video.videoHeight };
+
   const nativeImage = getNativePreviewImage(node);
   if (nativeImage && nativeImage.naturalWidth > 0 && nativeImage.naturalHeight > 0) {
     return {
@@ -174,6 +199,9 @@ export function resolveNodeIntrinsicMediaSize(node: ComfyNode, fallbackCanvas: H
       height: Math.max(1, previewMedia.height),
     };
   }
+
+  const scale = fallbackCanvas ? proxyScales.get(fallbackCanvas) : undefined;
+  if (fallbackCanvas && scale) return { width: Math.max(1, Math.round(fallbackCanvas.width / scale)), height: Math.max(1, Math.round(fallbackCanvas.height / scale)) };
 
   for (const widget of (node.widgets ?? [])) {
     const element = widget?.element;
@@ -243,7 +271,86 @@ export async function ensureBitmap(node: ComfyNode, url: string): Promise<ImageB
   return bmp;
 }
 
+const videoCleanupNodes = new WeakSet<ComfyNode>();
+
+function releaseWithNode(node: ComfyNode): void {
+  if (videoCleanupNodes.has(node)) return;
+  videoCleanupNodes.add(node);
+  const owner = node as ComfyNode & { onRemoved?: (...args: unknown[]) => unknown };
+  const previous = owner.onRemoved;
+  owner.onRemoved = function (...args: unknown[]) {
+    disposeMediaState(node);
+    return previous?.apply(this, args);
+  };
+}
+
+function releaseVideo(video: HTMLVideoElement): void {
+  video.pause();
+  video.removeAttribute("src");
+  video.load();
+}
+
+const MAX_PLAYERS = 6;
+/** Seconds a playing video may be off before it is moved. */
+const PLAY_DRIFT = 0.1;
+
+/** Picture of a file on the frame a timeline asks for. Each timeline has its own player, so two previews never fight over one. */
+export async function renderVideoFrame(node: ComfyNode, url: string, size: number, source: SourceFrame & { key: string }): Promise<HTMLCanvasElement | null> {
+  releaseWithNode(node);
+  const media = (node.__imageops_media ??= {} as MediaState);
+  const players = (media.players ??= new Map());
+  let player = players.get(source.key);
+  if (player?.url !== url) {
+    if (player) releaseVideo(player.video);
+    const video = document.createElement("video");
+    video.preload = "auto";
+    video.muted = true;
+    video.playsInline = true;
+    video.src = url;
+    player = { video, url };
+  }
+  // Last used goes last: the first one is the one to drop.
+  players.delete(source.key);
+  players.set(source.key, player!);
+  for (const [key, old] of players) {
+    if (players.size <= MAX_PLAYERS) break;
+    releaseVideo(old.video);
+    players.delete(key);
+  }
+
+  const { video } = player!;
+  window.clearTimeout(player!.idle);
+  player!.idle = window.setTimeout(() => video.pause(), 500);
+  await waitForVideoReady(video);
+  if (video.readyState < 1) return player!.canvas ?? null;
+
+  const frame = 1 / source.fps;
+  const time = Math.max(0, Math.min(video.duration - frame / 2, (source.frame + 0.5) * frame));
+  const playing = source.rate >= 0.25 && source.rate <= 4;
+  if (playing) {
+    // Catch up smoothly with the clock instead of jumping.
+    const late = Math.max(-0.15, Math.min(0.15, (time - video.currentTime) * 3));
+    const speed = Math.round(source.rate * (1 + late) * 50) / 50;
+    if (video.playbackRate !== speed) video.playbackRate = speed;
+    if (video.paused) void video.play().catch(() => { /* paused again before it started */ });
+  } else if (!video.paused) {
+    video.pause();
+  }
+  if (Math.abs(video.currentTime - time) > (playing ? PLAY_DRIFT * Math.max(1, source.rate) : frame * 0.45)) await seekVideo(video, time);
+  if (video.readyState < 2) return player!.canvas ?? null;
+
+  const { width, height } = fitWithinMaxSize(video.videoWidth, video.videoHeight, size);
+  const canvas = (player!.canvas = ensureCanvasSize(player!.canvas, width, height));
+  setProxyScale(canvas, canvas.width / video.videoWidth);
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingQuality = "high";
+  ctx.clearRect(0, 0, width, height);
+  ctx.drawImage(video, 0, 0, width, height);
+  return canvas;
+}
+
 export async function ensureVideoFrameCanvas(node: ComfyNode, url: string, size: number, tick: number = 0): Promise<HTMLCanvasElement> {
+  releaseWithNode(node);
   node.__imageops_media ??= {} as MediaState;
   const st = node.__imageops_media!;
 
@@ -308,6 +415,7 @@ export async function ensureVideoFrameCanvas(node: ComfyNode, url: string, size:
     c = next;
   }
   st.videoCanvas = c;
+  setProxyScale(c, c.width / (v.videoWidth || c.width));
   const ctx = c.getContext("2d");
   if (!ctx) return c;
 
@@ -350,6 +458,9 @@ export function disposeMediaState(node: ComfyNode): void {
       try { st.videoEl.removeAttribute("src"); st.videoEl.load(); } catch {}
     }
   } catch {}
+  for (const { video } of st.players?.values() ?? []) releaseVideo(video);
+  st.players = undefined;
+  st.videoInfo = undefined;
   try { st.lastBitmap?.close(); } catch {}
   st.videoEl = undefined;
   st.lastVideoURL = undefined;

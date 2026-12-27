@@ -1,101 +1,53 @@
-from __future__ import annotations
-
 import torch
-
-from ._helpers import (
-    _apply_blur,
-    _apply_mask_to_image,
-    _param_tensor,
-    _prepare_effect_mask,
-    _resolve_mask_output_source,
-    _scalar,
-    _select_media_tensor,
-)
 from comfy_api.latest import io
-from ._preview import build_node_preview_result
-from ._progress import start_progress
-from .core.memory import check_budget
-from .core.video_io import extract_video_fps_audio, media_to_video
-from ._helpers import apply_per_frame_bypass
 
-
-def _apply_bloom(source: torch.Tensor, threshold, intensity, radius: int) -> torch.Tensor:
-    x = source.float()
-    b = x.shape[0]
-    device, dtype = x.device, x.dtype
-    rgb = x[..., :3]
-
-    threshold_t = _param_tensor(threshold, b, device, dtype)
-    intensity_t = _param_tensor(intensity, b, device, dtype)
-
-    bright = (rgb - threshold_t).clamp(min=0.0)
-    if radius > 0:
-        bright = _apply_blur(bright, radius, 0.0)
-    # Additive, not screen: highlights can already exceed 1.0 on HDR sources and
-    # a screen blend's (1 - x) term breaks down past that range.
-    out_rgb = rgb + bright * intensity_t
-    if x.shape[-1] > 3:
-        return torch.cat([out_rgb, x[..., 3:].clamp(0.0, 1.0)], dim=-1)
-    return out_rgb
+from ._effect import CATEGORY, image_input, mask_input, media_outputs, run_filter, working_space_input
+from .core.alpha import alpha_mask
+from .core.color import srgb_to_linear
+from .core.filters import blur
+from .core.params import param_tensor, scalar
+from .core.sampling import in_linear_light
 
 
 class ImageOpsBloom(io.ComfyNode):
+
     @classmethod
     def define_schema(cls) -> io.Schema:
         return io.Schema(
             node_id="ImageOpsBloom",
             display_name="〽️ Image Ops Bloom",
-            category="image/imageops", essentials_category="Image Tools",
+            category=CATEGORY,
+            essentials_category="Image Tools",
+            description="Glow that spreads from the highlights and adds to the image.",
             search_aliases=["bloom", "glow", "highlight glow", "lens"],
             inputs=[
                 io.Boolean.Input("bypass", default=False),
-                io.Float.Input("threshold", default=0.8, min=0.0, max=4.0, step=0.01, display_mode=io.NumberDisplay("slider"), round=0.001, tooltip="Brightness level above which pixels start to glow."),
-                io.Float.Input("intensity", default=0.5, min=0.0, max=4.0, step=0.01, display_mode=io.NumberDisplay("slider"), round=0.001, tooltip="Strength of the added glow."),
-                io.Int.Input("radius", default=12, min=0, max=128, step=1, tooltip="Gaussian blur radius of the glow, in pixels."),
+                io.Float.Input("threshold", default=0.8, min=0.0, max=4.0, step=0.01, display_mode=io.NumberDisplay.slider, round=0.001, tooltip="Image value above which pixels start to glow."),
+                io.Float.Input("intensity", default=0.5, min=0.0, max=4.0, step=0.01, display_mode=io.NumberDisplay.slider, round=0.001, tooltip="Strength of the added glow."),
+                io.Int.Input("radius", default=12, min=0, max=128, step=1, display_mode=io.NumberDisplay.slider, tooltip="Reach of the glow in pixels."),
                 io.Boolean.Input("invert_mask", default=False),
-                io.MultiType.Input("image", types=[io.Image, io.Video], tooltip="Images/Video input.", display_name="Images/Video", optional=True, extra_dict={"forceInput": True}),
-                io.Mask.Input("mask", optional=True),
+                image_input(),
+                mask_input(),
+                working_space_input(),
             ],
-            outputs=[
-                io.Image.Output("image", display_name="image"),
-                io.Mask.Output("mask", display_name="mask"),
-                io.Video.Output("video", display_name="video", tooltip="Native VIDEO output. Carries the real audio/fps when a VIDEO (not a plain IMAGE batch) was connected."),
-            ],
+            outputs=media_outputs(),
         )
 
     @classmethod
-    def execute(
-        cls,
-        image=None,
-        bypass=False,
-        threshold=0.8,
-        intensity=0.5,
-        radius=12,
-        invert_mask=False,
-        video=None,
-        mask=None,
-        **kwargs,
-    ):
-        source = _select_media_tensor(image, video, working_set=6)
-        fps, audio, sample_rate = extract_video_fps_audio(image)
-        effect_mask = _prepare_effect_mask(mask, source, invert_mask=invert_mask)
-        output_mask = _resolve_mask_output_source(mask, source, invert_mask=invert_mask)
-        progress = start_progress()
-        if isinstance(bypass, bool) and bypass:
-            progress.finish()
-            return build_node_preview_result(source, (source, output_mask, media_to_video(source, fps, audio, sample_rate)), prefix="imageops_bloom")
-        if isinstance(bypass, (list, tuple)) and all(bypass):
-            progress.finish()
-            return build_node_preview_result(source, (source, output_mask, media_to_video(source, fps, audio, sample_rate)), prefix="imageops_bloom")
-        if float(max(0.0, _scalar(intensity))) <= 0.0:
-            progress.finish()
-            return build_node_preview_result(source, (source, output_mask, media_to_video(source, fps, audio, sample_rate)), prefix="imageops_bloom")
+    def execute(cls, bypass, threshold, intensity, radius, invert_mask, working_space="linear", image=None, mask=None) -> io.NodeOutput:
+        linear = scalar(working_space, str) == "linear"
 
-        if source is not None:
-            check_budget(int(source.shape[0]), int(source.shape[1]), int(source.shape[2]), int(source.shape[3]), multiplier=2.0, label="ImageOps Bloom", device=source.device)
+        def process(source, frames):
+            level = param_tensor(threshold, frames, source)
+            level = srgb_to_linear(level) if linear else level
+            strength = param_tensor(intensity, frames, source)
 
-        result = _apply_bloom(source, threshold, intensity, _scalar(radius, int))
-        result = _apply_mask_to_image(source, result, effect_mask) if effect_mask is not None else result
-        result = apply_per_frame_bypass(source, result, bypass)
-        progress.finish()
-        return build_node_preview_result(result, (result, output_mask, media_to_video(result, fps, audio, sample_rate)), prefix="imageops_bloom")
+            def glow(image):
+                rgb = image[..., :3] * alpha_mask(image).unsqueeze(-1)
+                peak = rgb.amax(dim=-1, keepdim=True)
+                highlights = rgb * ((peak - level) / peak.clamp(min=1e-6)).clamp(min=0.0)
+                return torch.cat([image[..., :3] + blur(highlights, radius, 0.0, "gaussian", frames) * strength, image[..., 3:]], dim=-1)
+
+            return in_linear_light(source, glow, linear)
+
+        return run_filter(image, mask, invert_mask, bypass, process, working_set=10.0)

@@ -1,17 +1,16 @@
 import type { ComfyNode } from "../../types.js";
-import { getOpsConstants } from "../constants.js";
 import { strAny } from "../graph.js";
 import { getImageData, makeCanvas, putImageData } from "../renderer.js";
-import { clamp01, luma01 } from "./color.js";
+import { luma } from "../shared/raster.js";
+import { clamp01 } from "./color.js";
 import { fitCanvas } from "./geometry.js";
-// Extracted with ts-morph
 
 export function channelSplit(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, outputSlot: number | null): HTMLCanvasElement {
     return extractSplitChannelCanvas(ctx.canvas, outputSlot, strAny(node, ["mode"], "RGBA"));
   }
 
 export function channelMerge(ctx: CanvasRenderingContext2D, W: number, node: ComfyNode, inputs: HTMLCanvasElement[]): HTMLCanvasElement {
-    return mergeChannelInputs(inputs, strAny(node, ["mode"], "RGBA")) ?? (inputs[0] ?? ctx.canvas);
+    return mergeChannelInputs(inputs) ?? (inputs[0] ?? ctx.canvas);
   }
 
 export const videoOps = { channelSplit, channelMerge };
@@ -72,7 +71,7 @@ export function extractSplitChannelCanvas(source: HTMLCanvasElement, outputSlot:
       const cr = clamp01(0.5 + (0.5 * r - 0.418688 * g - 0.081312 * b));
       value = channelIndex === 1 ? cb : channelIndex === 2 ? cr : channelIndex === 3 ? data[i + 3] / 255 : y;
     } else {
-      const l = clamp01(luma01(r, g, b, getOpsConstants().luma_weights));
+      const l = clamp01(luma(r, g, b));
       value = channelIndex === 1 ? clamp01(0.5 + (r - g) * 0.5) : channelIndex === 2 ? clamp01(0.5 + (b - g) * 0.5) : channelIndex === 3 ? data[i + 3] / 255 : l;
     }
 
@@ -87,7 +86,7 @@ export function extractSplitChannelCanvas(source: HTMLCanvasElement, outputSlot:
     return output;
 }
 
-export function mergeChannelInputs(inputs: HTMLCanvasElement[], mode: string): HTMLCanvasElement | null {
+function mergeChannelInputs(inputs: HTMLCanvasElement[]): HTMLCanvasElement | null {
     if (inputs.length < 3) return null;
     const width = inputs[0].width || 1;
     const height = inputs[0].height || 1;
@@ -97,23 +96,15 @@ export function mergeChannelInputs(inputs: HTMLCanvasElement[], mode: string): H
     const images = channels.map((canvas) => canvas.getContext("2d", { willReadFrequently: true })!.getImageData(0, 0, width, height).data);
     const out = octx.createImageData(width, height);
     const data = out.data;
-    const normalizedMode = String(mode || "rgba").toLowerCase();
     for (let i = 0; i < data.length; i += 4) {
     const c1 = images[0]?.[i] ?? 0;
     const c2 = images[1]?.[i] ?? 0;
     const c3 = images[2]?.[i] ?? 0;
     const c4 = images[3]?.[i] ?? 255;
-    if (normalizedMode === "rgba" || normalizedMode === "rgb") {
       data[i] = c1;
       data[i + 1] = c2;
       data[i + 2] = c3;
-      data[i + 3] = images[3] ? c4 : 255;
-    } else {
-      data[i] = c1;
-      data[i + 1] = c2;
-      data[i + 2] = c3;
-      data[i + 3] = images[3] ? c4 : 255;
-    }
+      data[i + 3] = c4;
     }
 
     octx.putImageData(out, 0, 0);

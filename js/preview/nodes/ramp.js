@@ -1,33 +1,13 @@
 import { resolveImageOpsClassName } from "../shared/classes.js";
-import { findWidget, setWidgetStringValuesByName, setWidgetValue, widgetNumber, widgetString } from "../shared/widgets.js";
-const RAMP_RATIO_PRESETS = {
-  "1:1": 1,
-  "3:4": 3 / 4,
-  "4:3": 4 / 3,
-  "16:9": 16 / 9,
-  "9:16": 9 / 16
-};
-function resolveRampRatioPreset(width, height) {
-  const ratio = width / Math.max(1, height);
-  for (const [preset, presetRatio] of Object.entries(RAMP_RATIO_PRESETS)) {
-    if (Math.abs(ratio - presetRatio) <= 0.02) return preset;
-  }
-  return "custom";
-}
+import { findWidget, setWidgetValue, widgetNumber, widgetString } from "../shared/widgets.js";
 const NODE_CLASS = "ImageOpsRamp";
 function isNode(node) {
   return resolveImageOpsClassName(node?.comfyClass) === NODE_CLASS;
 }
-function createRampControlsUi() {
-  return { controls: null };
-}
-function hideRampWidgets(node) {
-  if (!isNode(node)) return;
-}
 function getRampInfoText(node) {
   const width = Math.max(1, Math.round(widgetNumber(node, "width", 1024)));
   const height = Math.max(1, Math.round(widgetNumber(node, "height", 1024)));
-  const frameCount = Math.max(1, Math.round(widgetNumber(node, "frame_count", widgetNumber(node, "frame_length", widgetNumber(node, "batch_size", 1)))));
+  const frameCount = Math.max(1, Math.round(widgetNumber(node, "frame_count", 1)));
   const shape = widgetString(node, "ramp_shape", "linear");
   return `Ramp preview (${shape}, ${width}x${height}, frames ${frameCount})`;
 }
@@ -70,24 +50,13 @@ function setRampHandle(node, handle, xNorm, yNorm, notify = true) {
     setWidgetValue(findWidget(node, "end_y"), yNorm, { notify });
   }
 }
-function syncRampWidgets(node) {
-  if (!isNode(node)) return;
-  hideRampWidgets(node);
-  const colorA = widgetString(node, "color_a", "#ffffff");
-  const colorB = widgetString(node, "color_b", "#000000");
-  setWidgetStringValuesByName(node, "color_a", colorA, { notify: false, dirty: false });
-  setWidgetStringValuesByName(node, "color_b", colorB, { notify: false, dirty: false });
-}
 export {
   NODE_CLASS,
-  createRampControlsUi,
   getRampHit,
   getRampInfoText,
-  hideRampWidgets,
   isNode,
   rampCanvasPoint,
   rampCanvasToNormalized,
   rampControlPoints,
-  setRampHandle,
-  syncRampWidgets
+  setRampHandle
 };

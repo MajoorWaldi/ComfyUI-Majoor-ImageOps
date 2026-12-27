@@ -66,3 +66,26 @@ def imageops_extension():
     spec.loader.exec_module(module)
 
     return module
+
+
+@pytest.fixture(scope="session")
+def nodes(imageops_extension):
+    return {node.define_schema().node_id: node for node in imageops_extension.NODES}
+
+
+@pytest.fixture(scope="session")
+def run(nodes):
+    """Execute a node the way ComfyUI does: every widget gets a value, the schema default if not given."""
+
+    def execute(name, **values):
+        node = nodes[f"ImageOps{name}"]
+        for item in node.define_schema().inputs:
+            if item.id not in values:
+                default = getattr(item, "default", None)
+                if default is None and not item.optional and getattr(item, "options", None):
+                    default = item.options[0]
+                if default is not None:
+                    values[item.id] = default
+        return node.execute(**values)
+
+    return execute

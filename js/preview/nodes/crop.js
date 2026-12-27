@@ -1,24 +1,11 @@
-import { clampCropCenter, clampCropScale, resolveCropAspectRatio } from "../crop.js";
+import { boolAny, numAny, strAny } from "../core/graph.js";
+import { clampCropCenter, clampCropScale, computeCropRect, resolveCropAspectRatio } from "../crop.js";
 import { markCanvasDirty } from "../shared/canvas.js";
-import { styleInlineAction } from "../shared/dom-styles.js";
 import { ensureState } from "../shared/state.js";
-import { findWidget, hideWidgetForGood, setWidgetBooleanValue, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
+import { findWidget, setWidgetBooleanValue, setWidgetValue, widgetBoolean, widgetNumber, widgetString } from "../shared/widgets.js";
 const NODE_CLASS = "ImageOpsCrop";
 function isNode(node) {
   return String(node?.comfyClass ?? "") === NODE_CLASS;
-}
-function createCropResetButton() {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Reset";
-  styleInlineAction(button);
-  button.style.opacity = "0.85";
-  return button;
-}
-function hideCropGeometryWidgets(node) {
-  hideWidgetForGood(node, findWidget(node, "crop_center_x"));
-  hideWidgetForGood(node, findWidget(node, "crop_center_y"));
-  hideWidgetForGood(node, findWidget(node, "crop_scale"));
 }
 function resolveCropAspectRatioValue(node, fallbackWidth = 1, fallbackHeight = 1) {
   return resolveCropAspectRatio(
@@ -35,13 +22,26 @@ function getCropControlState(node, fallbackWidth = 1, fallbackHeight = 1) {
     scale: clampCropScale(widgetNumber(node, "crop_scale", 1))
   };
 }
-function setCropControlState(node, centerX, centerY, scale, notify = true) {
-  setWidgetValue(findWidget(node, "crop_center_x"), clampCropCenter(centerX), { notify });
-  setWidgetValue(findWidget(node, "crop_center_y"), clampCropCenter(centerY), { notify });
-  setWidgetValue(findWidget(node, "crop_scale"), clampCropScale(scale), { notify });
+function cropBoxOf(node, sourceWidth, sourceHeight, frame = 0) {
+  if (boolAny(node, ["bypass"], false, frame)) return { x: 0, y: 0, width: sourceWidth, height: sourceHeight };
+  const ratio = resolveCropAspectRatio(strAny(node, ["aspect_ratio"], "custom", frame), numAny(node, ["width"], sourceWidth), numAny(node, ["height"], sourceHeight));
+  const rect = computeCropRect(
+    sourceWidth,
+    sourceHeight,
+    ratio,
+    clampCropCenter(numAny(node, ["crop_center_x"], 0.5, frame)),
+    clampCropCenter(numAny(node, ["crop_center_y"], 0.5, frame)),
+    numAny(node, ["crop_scale"], 1, frame)
+  );
+  return { x: rect.x, y: rect.y, width: rect.cropWidth, height: rect.cropHeight };
 }
-function resetCropControlState(node) {
-  setCropControlState(node, 0.5, 0.5, 1);
+function rounded(value) {
+  return Math.round(value * 1e5) / 1e5;
+}
+function setCropControlState(node, centerX, centerY, scale, notify = true) {
+  setWidgetValue(findWidget(node, "crop_center_x"), rounded(clampCropCenter(centerX)), { notify });
+  setWidgetValue(findWidget(node, "crop_center_y"), rounded(clampCropCenter(centerY)), { notify });
+  setWidgetValue(findWidget(node, "crop_scale"), rounded(clampCropScale(scale)), { notify });
 }
 function isFreeCropResizeEnabled(node) {
   return widgetString(node, "aspect_ratio", "custom") === "custom" && !widgetBoolean(node, "sync_dimensions", true);
@@ -65,8 +65,9 @@ function getCropInfoText(node) {
   const preset = widgetString(node, "aspect_ratio", "custom");
   const width = Math.max(1, Math.round(widgetNumber(node, "width", 1024)));
   const height = Math.max(1, Math.round(widgetNumber(node, "height", 1024)));
-  const ratioLabel = preset === "custom" ? `${width}:${height}` : preset;
-  return `Crop preview (${ratioLabel} -> ${width}x${height})`;
+  const box = node.__imageops_state?.cropGeometry?.bbox;
+  const taken = box ? `${box.width}x${box.height} at ${box.x}, ${box.y}` : preset === "custom" ? `${width}:${height}` : preset;
+  return `Crop ${taken} -> ${width}x${height}`;
 }
 function getCropInteractionMode(geometry, x, y) {
   if (!geometry) return null;
@@ -252,7 +253,7 @@ function freeCropRectFromAnchor(anchor, mode, pointerSource, startRect, sourceWi
 export {
   NODE_CLASS,
   canvasToSourcePoint,
-  createCropResetButton,
+  cropBoxOf,
   cropRectFromAnchor,
   freeCropRectFromAnchor,
   getCropCanvasMetrics,
@@ -260,10 +261,8 @@ export {
   getCropCursor,
   getCropInfoText,
   getCropInteractionMode,
-  hideCropGeometryWidgets,
   isFreeCropResizeEnabled,
   isNode,
-  resetCropControlState,
   resolveCropAspectRatioValue,
   setCropControlState,
   setCropOutputDimensions,

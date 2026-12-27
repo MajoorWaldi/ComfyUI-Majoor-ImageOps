@@ -11,8 +11,9 @@ import {
     resolveCropAspectRatioValue,
     setCropControlState,
 } from "../nodes/crop.js";
-import { getCanvasPointer, screenToWorld } from "../shared/geometry.js";
-import { resetNodeWidgetsToDefaults, widgetNumber } from "../shared/widgets.js";
+import { holdPlayback } from "../shared/playback.js";
+import { getPreviewWorldPoint } from "../shared/geometry.js";
+import { widgetNumber } from "../shared/widgets.js";
 
 export function attachInteractions(node: ComfyNode, ctx: CropInteractionContext): void {
   const st = (node as any).__imageops_state as any;
@@ -25,23 +26,7 @@ export function attachInteractions(node: ComfyNode, ctx: CropInteractionContext)
 
   // Convert a screen-space pointer event to world-space (pre-zoom/pan) canvas coordinates.
   // Geometry objects store world-space positions, so all pointer comparisons must use these.
-  const worldPt = (event: PointerEvent) => {
-    const raw = getCanvasPointer(canvas, event);
-    return screenToWorld(raw.x, raw.y, st.previewZoom ?? 1, st.previewPanX ?? 0, st.previewPanY ?? 0, canvas.width);
-  };
-
-  st.cropResetButton?.addEventListener("click", (event: MouseEvent) => {
-    event.preventDefault();
-    resetNodeWidgetsToDefaults(node);
-    st.cropAspectRatio = null;
-    st.cropDrag = null;
-    canvas.style.cursor = "default";
-    ctx.schedule(node, () => {
-      ctx.startLoopIfVideo(node);
-      ctx.refreshDependents(node);
-    }, 0);
-    ctx.refreshNode(node);
-  }, listenerOptions);
+  const worldPt = (event: PointerEvent) => getPreviewWorldPoint(st, event);
 
   canvas.addEventListener("pointerdown", (event: PointerEvent) => {
     const geometry = st.cropGeometry;
@@ -152,7 +137,9 @@ export function attachInteractions(node: ComfyNode, ctx: CropInteractionContext)
       moveRafPending = true;
       requestAnimationFrame(() => {
         moveRafPending = false;
+        holdPlayback(node);
         ctx.refreshPreviewOnly(node);
+        ctx.refreshDependents(node);
       });
     }
   }, listenerOptions);

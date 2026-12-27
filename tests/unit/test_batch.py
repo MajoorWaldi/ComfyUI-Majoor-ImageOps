@@ -23,7 +23,6 @@ spec.loader.exec_module(batch_module)
 
 
 match_batch = batch_module.match_batch
-match_mask_batch = batch_module.match_mask_batch
 BatchMismatchError = batch_module.BatchMismatchError
 cycle_to_length = batch_module.cycle_to_length
 
@@ -85,27 +84,6 @@ def test_loop_is_explicit():
         0, 1, 2,
         0,
     ]
-
-
-def test_mask_singleton_broadcast():
-    mask = torch.ones(1, 16, 16)
-
-    result = match_mask_batch(
-        mask,
-        target_batch=4,
-    )
-
-    assert result.shape == (4, 16, 16)
-
-
-def test_mask_mismatch_raises():
-    mask = torch.ones(3, 16, 16)
-
-    with pytest.raises(BatchMismatchError):
-        match_mask_batch(
-            mask,
-            target_batch=7,
-        )
 
 
 def test_cycle_to_length_exact_multiple():

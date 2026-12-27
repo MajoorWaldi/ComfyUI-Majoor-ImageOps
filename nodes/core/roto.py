@@ -12,8 +12,9 @@ import math
 
 import numpy as np
 import torch
-import torch.nn.functional as F
 from PIL import Image, ImageDraw
+
+from .filters import gaussian_blur
 
 _OPS = ("add", "subtract", "intersect")
 _SUPERSAMPLE_MAX = 4
@@ -121,17 +122,9 @@ def _rasterize(poly: np.ndarray, width: int, height: int, expand: float) -> np.n
     return np.asarray(image, dtype=np.float32) / 255.0
 
 
-def _gaussian_blur(mask: torch.Tensor, sigma: float) -> torch.Tensor:
-    radius = max(1, int(math.ceil(sigma * 3.0)))
-    xs = torch.arange(-radius, radius + 1, dtype=torch.float32)
-    kernel = torch.exp(-(xs * xs) / (2.0 * sigma * sigma))
-    kernel = kernel / kernel.sum()
-    x = mask[None, None]
-    x = F.pad(x, (radius, radius, 0, 0), mode="replicate")
-    x = F.conv2d(x, kernel.view(1, 1, 1, -1))
-    x = F.pad(x, (0, 0, radius, radius), mode="replicate")
-    x = F.conv2d(x, kernel.view(1, 1, -1, 1))
-    return x[0, 0]
+def _feather(matte: torch.Tensor, pixels: float) -> torch.Tensor:
+    sigma = pixels * 0.5
+    return gaussian_blur(matte[None, ..., None], math.ceil(sigma * 3.0), sigma)[0, ..., 0]
 
 
 def render_matte(shapes: list[dict], frame: float, width: int, height: int,
@@ -149,7 +142,7 @@ def render_matte(shapes: list[dict], frame: float, width: int, height: int,
         poly = flatten(pts, shape["closed"], width, height)
         layer = torch.from_numpy(_rasterize(poly, width, height, -expand if op == "subtract" else expand))
         if shape["feather"] > 0.0:
-            layer = _gaussian_blur(layer, shape["feather"] * 0.5)
+            layer = _feather(layer, shape["feather"])
         layer = layer * shape["opacity"]
         if op == "subtract":
             matte = matte * (1.0 - layer)
@@ -158,7 +151,7 @@ def render_matte(shapes: list[dict], frame: float, width: int, height: int,
         else:
             matte = layer + matte * (1.0 - layer)
     if feather > 0.0:
-        matte = _gaussian_blur(matte, feather * 0.5)
+        matte = _feather(matte, feather)
     if invert:
         matte = 1.0 - matte
     return (matte * opacity).clamp(0.0, 1.0)

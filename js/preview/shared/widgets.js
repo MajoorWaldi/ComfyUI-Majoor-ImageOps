@@ -1,7 +1,4 @@
-import { isNode as isAppendNode } from "../nodes/append.js";
-import { isNode as isFrameRangeNode } from "../nodes/frame-range.js";
 import { markCanvasDirty } from "./canvas.js";
-import { isImageOpsNativeUiClass } from "./classes.js";
 function syncWidgetElement(widget, value) {
   const element = widget?.element;
   if (!element) return;
@@ -44,69 +41,6 @@ function widgetBoolean(node, name, fallback = false) {
   if (typeof value === "string") return value.toLowerCase() === "true";
   return fallback;
 }
-function hideWidgetForGood(node, widget, suffix = "") {
-  if (!widget) return;
-  widget.origType = widget.origType ?? widget.type;
-  widget.origComputeSize = widget.origComputeSize ?? widget.computeSize;
-  widget.origSerializeValue ?? (widget.origSerializeValue = widget.serializeValue);
-  widget.origHidden ?? (widget.origHidden = widget.hidden);
-  widget.hidden = true;
-  widget.visible = false;
-  widget.last_y = -4096;
-  widget.draw = () => {
-  };
-  widget.serialize = true;
-  widget.serializeValue = function() {
-    const original = widget.origSerializeValue;
-    if (typeof original === "function") {
-      try {
-        return original.call(widget);
-      } catch {
-      }
-    }
-    return widget.value;
-  };
-  try {
-    widget.options = {
-      ...widget.options ?? {},
-      hidden: true,
-      canvasOnly: true,
-      serialize: true
-    };
-  } catch {
-  }
-  widget.computeSize = () => [0, -4];
-  const element = widget.element;
-  if (element) {
-    element.hidden = true;
-    element.style.display = "none";
-  }
-  if (widget.linkedWidgets) {
-    for (const linked of widget.linkedWidgets) {
-      hideWidgetForGood(node, linked, `:${widget.name}${suffix}`);
-    }
-  }
-}
-function hideWidgetsByName(node, name) {
-  if (!node?.widgets) return;
-  for (const widget of node.widgets) {
-    if (widget?.name && widget.name.toLowerCase() === name.toLowerCase()) {
-      hideWidgetForGood(node, widget);
-    }
-  }
-}
-function deduplicateColorWidgets(node) {
-  if (!node?.widgets) return;
-  const seen = /* @__PURE__ */ new Set();
-  for (const widget of node.widgets) {
-    if (!widget?.name) continue;
-    if (seen.has(widget.name)) {
-      hideWidgetForGood(node, widget);
-    } else {
-      seen.add(widget.name);
-    }
-  }
-}
 function setWidgetValue(widget, value, options = {}) {
   if (!widget) return;
   const notify = options.notify !== false;
@@ -131,11 +65,6 @@ function setWidgetStringValue(widget, value, options = {}) {
     if (dirty) markCanvasDirty();
   }
 }
-function setWidgetStringValuesByName(node, name, value, options = {}) {
-  for (const widget of node.widgets ?? []) {
-    if (widget?.name === name) setWidgetStringValue(widget, value, options);
-  }
-}
 function setWidgetBooleanValue(widget, value, options = {}) {
   if (!widget) return;
   const notify = options.notify !== false;
@@ -149,52 +78,51 @@ function setWidgetBooleanValue(widget, value, options = {}) {
     if (dirty) markCanvasDirty();
   }
 }
-function setWidgetMixedValue(widget, value, options = {}) {
-  if (!widget) return;
-  const notify = options.notify !== false;
-  const dirty = options.dirty !== false;
-  const changed = typeof value === "number" ? Number(widget.value) !== Number(value) : typeof value === "boolean" ? (typeof widget.value === "boolean" ? widget.value : String(widget.value ?? "false").toLowerCase() === "true") !== value : String(widget.value ?? "") !== String(value);
-  widget.value = value;
-  syncWidgetElement(widget, value);
-  if (changed) {
-    if (notify) notifyWidgetChanged(widget, value);
-    if (dirty) markCanvasDirty();
+function setWidgetVisible(widget, visible) {
+  if (!widget || Boolean(widget.hidden) === !visible && Boolean(widget.options?.hidden) === !visible) return;
+  widget.options = { ...widget.options, hidden: !visible };
+  widget.hidden = !visible;
+  if (widget.element) widget.element.hidden = !visible;
+  markCanvasDirty();
+}
+function showWidgets(node, visibility) {
+  const before = node.widgets?.filter((widget) => !widget.hidden).length;
+  for (const [name, visible] of Object.entries(visibility)) {
+    const linked = node.inputs?.some((input) => input.widget?.name === name && input.link != null);
+    setWidgetVisible(findWidget(node, name), visible || Boolean(linked));
   }
+  if (node.widgets?.filter((widget) => !widget.hidden).length !== before) fitNodeHeight(node);
 }
-function getWidgetInputSpec(node, name) {
-  const nodeData = node?.constructor?.nodeData;
-  const entry = nodeData?.input?.required?.[name] ?? nodeData?.input?.optional?.[name];
-  if (!Array.isArray(entry) || entry.length === 0) return null;
-  const options = entry[1];
-  return {
-    typeSpec: entry[0],
-    options: options && typeof options === "object" ? options : null
-  };
+function fitNodeHeight(node) {
+  if (!node.computeSize || !node.setSize || !node.size) return;
+  const height = node.computeSize()[1];
+  const hasTextBox = node.widgets?.some((widget) => widget.type === "customtext");
+  node.setSize([node.size[0], hasTextBox ? Math.max(node.size[1], height) : height]);
 }
-function isWidgetHidden(widget) {
-  if (!widget) return true;
-  if (widget.hidden === true) return true;
-  return Boolean(widget.options?.hidden);
+function addControl(node, spec, onChange) {
+  const existing = findWidget(node, spec.name);
+  if (existing || !node.addWidget || !node.widgets) return existing;
+  const widget = node.addWidget(spec.type, spec.name, spec.value ?? "", onChange, { ...spec.options, serialize: false });
+  widget.serialize = false;
+  widget.label = spec.label ?? spec.name;
+  const target = spec.before ? node.widgets.findIndex((other) => other.name === spec.before) : -1;
+  if (target >= 0) {
+    node.widgets.splice(node.widgets.indexOf(widget), 1);
+    node.widgets.splice(target, 0, widget);
+  }
+  return widget;
 }
-function isCompNode(node) {
-  return String(node?.comfyClass ?? "") === "ImageOpsComp";
+function setControl(node, name, value, options) {
+  const widget = findWidget(node, name);
+  if (!widget) return;
+  if (options) for (const [key, option] of Object.entries(options)) {
+    if (JSON.stringify(widget.options?.[key]) !== JSON.stringify(option)) widget.options = { ...widget.options, [key]: option };
+  }
+  if (widget.value !== value) widget.value = value;
 }
-function shouldUseCompactIntWidget(node) {
-  return isFrameRangeNode(node) || isAppendNode(node) || isCompNode(node) || isImageOpsNativeUiClass(node.comfyClass);
-}
-function supportsCompactUi(node, widget) {
-  if (!widget?.name || widget.name === "preview" || isWidgetHidden(widget)) return false;
-  const spec = getWidgetInputSpec(node, widget.name);
-  if (!spec) return false;
-  if (Array.isArray(spec.typeSpec)) return true;
-  const kind = String(spec.typeSpec ?? "").trim().toUpperCase();
-  if (kind === "INT" && !shouldUseCompactIntWidget(node)) return false;
-  return kind === "BOOLEAN" || kind === "INT" || kind === "FLOAT" || kind === "STRING" || kind === "COLOR" || kind === "COMBO";
-}
-function listCompactUiWidgets(node) {
-  return (node?.widgets ?? []).filter((widget) => supportsCompactUi(node, widget));
-}
-function hideCompactUiWidgets(node) {
+function setControlLabel(node, name, label) {
+  const widget = findWidget(node, name);
+  if (widget && widget.label !== label) widget.label = label;
 }
 function cloneDefaultValue(value) {
   if (value == null || typeof value !== "object") return value;
@@ -232,20 +160,18 @@ function resetNodeWidgetsToDefaults(node) {
   return resetNames;
 }
 export {
-  deduplicateColorWidgets,
+  addControl,
   findWidget,
+  fitNodeHeight,
   getWidgetDefaultValue,
-  getWidgetInputSpec,
-  hideCompactUiWidgets,
-  hideWidgetForGood,
-  hideWidgetsByName,
-  listCompactUiWidgets,
   resetNodeWidgetsToDefaults,
+  setControl,
+  setControlLabel,
   setWidgetBooleanValue,
-  setWidgetMixedValue,
   setWidgetStringValue,
-  setWidgetStringValuesByName,
   setWidgetValue,
+  setWidgetVisible,
+  showWidgets,
   widgetBoolean,
   widgetNumber,
   widgetString
