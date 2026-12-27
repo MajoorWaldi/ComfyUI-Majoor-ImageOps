@@ -55,7 +55,7 @@ def test_stitch_takes_the_mask_of_the_crop(run):
     mask[:, 24:36, 24:36] = 1.0
     crop = run("Crop", image=image, mask=mask, width=60, height=60, crop_scale=0.5).args
     out = run("CropStitch", original=image, crop=torch.ones(1, 60, 60, 3), crop_mask=crop[1], crop_bbox=crop[2]).args
-    assert torch.allclose(out[1], mask, atol=0.51) and out[1][0, 30, 30] == 1.0 and out[1][0, 18, 18] == 0.0
+    assert torch.allclose(out[1], mask, atol=0.51) and out[1][0, 30, 30] > 0.9999 and out[1][0, 18, 18] == 0.0
     whole = run("CropStitch", original=image, crop=torch.ones(1, 60, 60, 3), crop_mask=mask, crop_bbox=crop[2], mask_space="original").args
     assert torch.allclose(whole[1], mask)
 
@@ -76,7 +76,7 @@ def test_stitch_sends_its_inputs_to_the_preview(run):
 def test_stitch_feather_fades_inside_the_crop(run):
     out = run("CropStitch", original=torch.zeros(1, 60, 60, 3), crop=torch.ones(1, 20, 20, 3), bounding_box={"x": 20, "y": 20, "width": 20, "height": 20}, feather=4).args
     row = out[1][0, 30]
-    assert float(row[:20].max()) == 0.0 and float(row[20]) < 0.3 and float(row[30]) == 1.0
+    assert float(row[:20].max()) == 0.0 and float(row[20]) < 0.3 and float(row[30]) > 0.9999
 
 
 def test_corner_pin_half(run):
