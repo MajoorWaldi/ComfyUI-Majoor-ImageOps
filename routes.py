@@ -17,7 +17,7 @@ from comfy_api.latest import VideoFromFile
 web = server.web
 
 ANIMATED_IMAGE_EXTS = {".gif", ".webp"}
-ANIMATED_EXTS = ANIMATED_IMAGE_EXTS | {".mp4", ".mov", ".webm", ".mkv", ".avi"}
+ANIMATED_EXTS = ANIMATED_IMAGE_EXTS | {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v", ".flv", ".wmv", ".mpg", ".mpeg", ".ogv"}
 CACHE_SUBFOLDER = "imageops_view"
 MAX_CACHED_FILES = 64
 MAX_CONCURRENT_TRANSCODES = 2
@@ -127,9 +127,10 @@ def _prune_cache(cache_dir: str) -> None:
 
 
 async def imageops_viewmedia(request):
+    """Serve a clip as WebM. The source file is never sent: an HTML or SVG file would run scripts in the ComfyUI page."""
     path, _ = _resolve_preview_path(request.rel_url.query)
     if Path(path).suffix.lower() not in ANIMATED_EXTS:
-        return web.FileResponse(path=path)
+        raise web.HTTPUnsupportedMediaType(text="Not a video or an animated image")
 
     force_size = request.rel_url.query.get("force_size", "")
     deadline = "good" if str(request.rel_url.query.get("deadline", "realtime")).lower() == "good" else "realtime"
@@ -147,12 +148,11 @@ async def imageops_viewmedia(request):
                     try:
                         await asyncio.to_thread(_transcode, path, out_path, force_size, deadline)
                     except (av.error.FFmpegError, OSError, ValueError):
-                        # Undecodable clip: let the browser try the original file.
-                        return web.FileResponse(path=path)
+                        raise web.HTTPUnsupportedMediaType(text="This clip cannot be decoded")
                 await asyncio.to_thread(_prune_cache, cache_dir)
     finally:
         _transcode_locks.pop(key, None)
-    return web.FileResponse(path=out_path, headers={"Content-Type": "video/webm"})
+    return web.FileResponse(path=out_path, headers={"Content-Type": "video/webm", "X-Content-Type-Options": "nosniff"})
 
 
 def _media_info(path: str) -> dict:
@@ -165,8 +165,8 @@ async def imageops_mediainfo(request):
     path, _ = _resolve_preview_path(request.rel_url.query)
     try:
         return web.json_response(await asyncio.to_thread(_media_info, path))
-    except (av.error.FFmpegError, ValueError) as error:
-        raise web.HTTPUnprocessableEntity(text=f"Not a readable video: {error}")
+    except (av.error.FFmpegError, ValueError):
+        raise web.HTTPUnprocessableEntity(text="Not a readable video")
 
 
 def register_imageops_routes():

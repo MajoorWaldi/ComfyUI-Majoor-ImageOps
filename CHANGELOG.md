@@ -4,6 +4,14 @@ All notable changes to ComfyUI-Majoor-ImageOps are documented here.
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-28
+
+### Security
+- `/imageops/viewmedia` only sends the WebM it makes from a clip. It used to send any other file of the input, output and temp folders as is, so an HTML or SVG file opened through it could run scripts in the ComfyUI page.
+
+### Fixed
+- Live preview of m4v, flv, wmv, mpg, mpeg and ogv clips that the browser cannot play: they are now converted like the other formats.
+
 ## [0.8.0] - 2026-12-27
 
 ### Breaking

@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 import os
 import sys
@@ -5,6 +6,8 @@ import sys
 import av
 import numpy as np
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import make_mocked_request
 from PIL import Image
 
 
@@ -28,7 +31,7 @@ class MockPromptServer:
 
 class MockServerMod:
     PromptServer = MockPromptServer
-    web = type("MockWeb", (), {"FileResponse": staticmethod(lambda path, headers=None: path)})
+    web = web
 
 
 @pytest.fixture
@@ -96,6 +99,38 @@ def test_transcode_animated_image(local_routes, tmp_path, name, fmt):
     assert len(frames) == 6
     assert float(frames[-1].time) == pytest.approx(0.4, abs=0.02)
     assert not (tmp_path / "out.webm.tmp").exists()
+
+
+def _view(module, name):
+    return asyncio.run(module.imageops_viewmedia(make_mocked_request("GET", f"/imageops/viewmedia?filename={name}")))
+
+
+@pytest.mark.parametrize("name", ["page.html", "page.svg", "page.xml", "page.js", "page.png", "page.gif", "page.mp4"])
+def test_viewmedia_never_sends_the_source_file(local_routes, tmp_path, name):
+    (tmp_path / name).write_text("<script>alert(1)</script>")
+    with pytest.raises(web.HTTPUnsupportedMediaType) as refused:
+        _view(local_routes, name)
+    assert refused.value.content_type == "text/plain"
+    assert "<" not in refused.value.text
+
+
+def test_viewmedia_sends_webm(local_routes, tmp_path):
+    _write_animated(tmp_path / "clip.gif", "GIF")
+    response = _view(local_routes, "clip.gif")
+    assert response.headers["Content-Type"] == "video/webm"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+    assert response._path.suffix == ".webm"
+
+
+@pytest.mark.parametrize(("name", "codec"), [("clip.flv", "flv"), ("clip.wmv", "wmv2"), ("clip.mpg", "mpeg2video")])
+def test_viewmedia_converts_other_containers(local_routes, tmp_path, name, codec):
+    with av.open(str(tmp_path / name), "w") as container:
+        stream = container.add_stream(codec, rate=25)
+        stream.width, stream.height, stream.pix_fmt = 64, 48, "yuv420p"
+        for _ in range(5):
+            container.mux(stream.encode(av.VideoFrame.from_ndarray(np.zeros((48, 64, 3), dtype=np.uint8), format="rgb24")))
+        container.mux(stream.encode())
+    assert _view(local_routes, name).headers["Content-Type"] == "video/webm"
 
 
 def test_media_info_reads_the_file(local_routes, tmp_path):
