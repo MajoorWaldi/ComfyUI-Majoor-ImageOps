@@ -1,6 +1,6 @@
 {
   "name": "comfyui-majoor-imageops",
-  "version": "0.8.1",
+  "version": "0.8.2",
   "description": "WORK IN PROGRESS",
   "scripts": {
     "generate:metadata": "node scripts/generate-imageops-metadata.mjs",

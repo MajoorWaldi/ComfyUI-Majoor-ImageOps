@@ -4,6 +4,14 @@ All notable changes to ComfyUI-Majoor-ImageOps are documented here.
 
 ## [Unreleased]
 
+## [0.8.2] - 2026-12-28
+
+### Fixed
+- The Manager no longer reports an accelerator conflict: the pack runs on any device, CPU included, and stops declaring CUDA and ROCm only.
+
+### Security
+- Paint only loads strokes stored in the workflow. An address put there instead was requested by the browser.
+
 ## [0.8.1] - 2026-12-28
 
 ### Security

@@ -147,7 +147,7 @@ function hexToCss(color) {
 }
 async function loadDataUrlImage(dataUrl) {
   const raw = String(dataUrl || "").trim();
-  if (!raw) return null;
+  if (!raw.startsWith("data:image/")) return null;
   return await new Promise((resolve) => {
     const image = new Image();
     image.onload = () => resolve(image);
